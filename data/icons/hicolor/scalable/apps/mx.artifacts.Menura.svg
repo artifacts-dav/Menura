@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Menura: a lyre, like the tail of the lyrebird (Menura), with a spectrum instead of strings.
+  128 px canvas from the GNOME icon template, vertical shape (x 20-108, y 8-116),
+  resting on the baseline (y 116), 2 px grid and standard GNOME palette.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <!-- The arms are curved: gradient from light (inside) to dark (outside). -->
+    <linearGradient id="arm-left" x1="16" y1="0" x2="40" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#865e3c"/>
+      <stop offset="1" stop-color="#b5835a"/>
+    </linearGradient>
+    <linearGradient id="arm-right" x1="112" y1="0" x2="88" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#865e3c"/>
+      <stop offset="1" stop-color="#b5835a"/>
+    </linearGradient>
+    <clipPath id="clip-left"><path d="M 40,106 C 22,98 16,74 22,56 C 27,40 30,30 26,18 C 25,14 23,12 20,10 C 27,8 34,12 36,20 C 39,32 36,44 32,58 C 28,76 34,92 50,100 Z"/></clipPath>
+    <clipPath id="clip-right"><path d="M 40,106 C 22,98 16,74 22,56 C 27,40 30,30 26,18 C 25,14 23,12 20,10 C 27,8 34,12 36,20 C 39,32 36,44 32,58 C 28,76 34,92 50,100 Z" transform="matrix(-1,0,0,1,128,0)"/></clipPath>
+  </defs>
+
+  <!-- Crossbar: light top face and darker front. -->
+  <rect x="28" y="24" width="72" height="8" rx="2" fill="#9a9996"/>
+  <rect x="28" y="24" width="72" height="6" rx="2" fill="#deddda"/>
+
+  <!-- Spectrum: flat bars with their top face. -->
+  <g>
+    <rect x="45" y="66" width="8" height="36" fill="#1c71d8"/>
+    <rect x="45" y="66" width="8" height="2" fill="#99c1f1"/>
+    <rect x="55" y="44" width="8" height="58" fill="#3584e4"/>
+    <rect x="55" y="44" width="8" height="2" fill="#99c1f1"/>
+    <rect x="65" y="54" width="8" height="48" fill="#3584e4"/>
+    <rect x="65" y="54" width="8" height="2" fill="#99c1f1"/>
+    <rect x="75" y="74" width="8" height="28" fill="#1c71d8"/>
+    <rect x="75" y="74" width="8" height="2" fill="#99c1f1"/>
+  </g>
+
+  <!-- Arms: the outer tail feathers, with their bands. -->
+  <path d="M 40,106 C 22,98 16,74 22,56 C 27,40 30,30 26,18 C 25,14 23,12 20,10 C 27,8 34,12 36,20 C 39,32 36,44 32,58 C 28,76 34,92 50,100 Z" fill="url(#arm-left)"/>
+  <g clip-path="url(#clip-left)" fill="#cdab8f">
+    <rect x="10" y="40" width="40" height="3"/>
+    <rect x="10" y="56" width="40" height="3"/>
+    <rect x="10" y="72" width="40" height="3"/>
+    <rect x="10" y="88" width="40" height="3"/>
+  </g>
+  <path d="M 40,106 C 22,98 16,74 22,56 C 27,40 30,30 26,18 C 25,14 23,12 20,10 C 27,8 34,12 36,20 C 39,32 36,44 32,58 C 28,76 34,92 50,100 Z" transform="matrix(-1,0,0,1,128,0)" fill="url(#arm-right)"/>
+  <g clip-path="url(#clip-right)" fill="#cdab8f">
+    <rect x="78" y="40" width="40" height="3"/>
+    <rect x="78" y="56" width="40" height="3"/>
+    <rect x="78" y="72" width="40" height="3"/>
+    <rect x="78" y="88" width="40" height="3"/>
+  </g>
+
+  <!-- Base: top face and 4 px front profile, on the baseline. It covers the foot of the arms. -->
+  <rect x="32" y="98" width="64" height="18" rx="6" fill="#63452c"/>
+  <rect x="32" y="98" width="64" height="14" rx="6" fill="#986a44"/>
+</svg>

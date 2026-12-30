@@ -10,6 +10,8 @@ pub enum LibraryJob {
     Scan { folders: Vec<str>, known: Vec<menura.library.Track> }
     /// Asks for a folder with the desktop dialog, with that title.
     Browse { title: str }
+    /// Opens an address with the system application.
+    Open { url: str }
 }
 
 pub enum HelperJob { Cover { path: str } }
@@ -28,6 +30,9 @@ pub struct Results {
     /// Card outputs that are playing.
     pub hardware: Vec<menura.kernel.Hardware> = []
     pub devices: Vec<menura.kernel.Device> = []
+    /// The latest the desktop has said about its appearance; `.None` until the first query, so as
+    /// not to overwrite the one made at startup.
+    pub appearance: Option<menura.desktop.Appearance> = .None
 }
 
 pub fn library(jobs: std.sync.Channel<LibraryJob>, results: std.sync.Mutex<Results>, file: str)
@@ -53,6 +58,11 @@ pub fn library(jobs: std.sync.Channel<LibraryJob>, results: std.sync.Mutex<Resul
                     if saved is .Err(e) { r.message = .Some(.CantSaveLibrary { why: "${e.kind}" }) }
                 }
             }
+            .Open { url } => {
+                let cmd = std.sys.command("xdg-open")
+                std.sys.arg(mut cmd, url)
+                let _ = try std.sys.Process.run_status(cmd)
+            }
             .Browse { title } => match browse(title) {
                 .Ok(dir) => results.with { mut r => r.picked = dir.clone() }
                 .Err(_) => results.with { mut r => r.message = .Some(.NoZenity) }
@@ -77,8 +87,11 @@ priv fn browse(title: str) -> Result<Option<str>, std.sys.IoError> needs { std.s
 }
 
 priv const WATCH_EVERY_NS: u64 = 500_000_000
+/// How many passes between asking the desktop about its appearance: about two seconds.
+priv const APPEARANCE_EVERY: u64 = 4
 
-pub fn helper(jobs: std.sync.Channel<HelperJob>, results: std.sync.Mutex<Results>) needs { std.sys.Fs } {
+pub fn helper(jobs: std.sync.Channel<HelperJob>, results: std.sync.Mutex<Results>) needs { std.sys.Fs, std.sys.Process } {
+    let turns: u64 = 0
     loop {
         let got = jobs.recv_timeout(WATCH_EVERY_NS)
         if got is .Err(.Closed) { break }
@@ -99,6 +112,11 @@ pub fn helper(jobs: std.sync.Channel<HelperJob>, results: std.sync.Mutex<Results
             results.with { mut r =>
                 r.hardware = hw.clone()
                 r.devices = devices.clone()
+            }
+            turns += 1
+            if turns % APPEARANCE_EVERY == 0 {
+                let look = menura.desktop.appearance()
+                results.with { mut r => r.appearance = .Some(look) }
             }
         }
         continue

@@ -1,26 +1,83 @@
-/// Colors and small controls shared by the views.
+/// What the views share: the Adwaita palette, typography, buttons and icons.
+///
+/// The values follow libadwaita: window, view, header bar, sidebar,
+/// card and dialog colors in light and dark, the system accent, and normal,
+/// flat, suggested-action and pill buttons.
 namespace menura.view
 
-pub const TOP_H: f32 = 48.0
-pub const HEAD_H: f32 = 28.0
-pub const SEARCH_H: f32 = 46.0
+pub const HEADER_H: f32 = 47.0
+pub const SEARCH_H: f32 = 52.0
+pub const HEAD_H: f32 = 32.0
 pub const SPECTRUM_H: f32 = 178.0
-pub const TRANSPORT_H: f32 = 92.0
+pub const TRANSPORT_H: f32 = 96.0
 pub const PANEL_W: f32 = 372.0
-/// Everything that isn't the list, vertically.
-pub const CHROME_H: f32 = TOP_H + SEARCH_H + HEAD_H + SPECTRUM_H + TRANSPORT_H
+/// Everything that isn't the list, vertically, without the search bar.
+pub const CHROME_H: f32 = HEADER_H + HEAD_H + SPECTRUM_H + TRANSPORT_H
+
+/// GNOME blue, the accent if the system doesn't say otherwise.
+pub const DEFAULT_ACCENT: u32 = 0x3584e4
+
+@derive(Copy)
+pub struct Palette {
+    pub dark: bool
+    pub theme: ui.tokens.Theme
+    /// Window background.
+    pub window: ui.Color
+    /// Background of lists and content.
+    pub view: ui.Color
+    pub header: ui.Color
+    pub sidebar: ui.Color
+    pub card: ui.Color
+    pub dialog: ui.Color
+    /// Borders and separators.
+    pub line: ui.Color
+    pub fg: ui.Color
+    /// Secondary text ("dim-label").
+    pub dim: ui.Color
+    /// Accent background (suggested buttons, selection).
+    pub accent: ui.Color
+    /// Accent for text and icons on a neutral background.
+    pub accent_text: ui.Color
+    pub on_accent: ui.Color
+    pub success: ui.Color
+    pub warning: ui.Color
+    pub error: ui.Color
+    /// Veil behind dialogs.
+    pub scrim: ui.Color
+}
 
 fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
 
-fn bg() -> ui.Color { rgb(0x111113) }
-fn surface() -> ui.Color { rgb(0x18181b) }
-fn raised() -> ui.Color { rgb(0x27272a) }
-fn line() -> ui.Color { rgb(0x2f2f33) }
-fn ink() -> ui.Color { rgb(0xf4f4f5) }
-fn muted() -> ui.Color { rgb(0xa1a1aa) }
-fn blue() -> ui.Color { rgb(0x338ced) }
-fn good() -> ui.Color { rgb(0x0aac23) }
-fn warning() -> ui.Color { rgb(0xfbb315) }
+pub fn palette(dark: bool, accent: Option<u32>) -> Palette {
+    let acc = rgb(accent ?? DEFAULT_ACCENT)
+    let white = rgb(0xffffff)
+    let ink = rgb(0x000006)
+    if dark {
+        let window = rgb(0x222226)
+        return Palette {
+            dark, theme: .Dark, window, view: rgb(0x1d1d20), header: rgb(0x2e2e32), sidebar: rgb(0x2e2e32)
+            card: ui.Color.over_srgb(window, white, 0.08), dialog: rgb(0x36363a)
+            line: ui.Color.over_srgb(window, white, 0.15), fg: white, dim: ui.Color.over_srgb(window, white, 0.55)
+            accent: acc, accent_text: ui.Color.over_srgb(acc, white, 0.45), on_accent: white
+            success: rgb(0x78e9ab), warning: rgb(0xffc252), error: rgb(0xff938c)
+            scrim: ui.Color.from_rgb(0x000000, 0.55)
+        }
+    }
+    let window = rgb(0xfafafb)
+    Palette {
+        dark, theme: .Light, window, view: white, header: white, sidebar: rgb(0xebebed)
+        card: white, dialog: rgb(0xfafafb)
+        line: ui.Color.over_srgb(window, ink, 0.15), fg: ui.Color.over_srgb(window, ink, 0.8)
+        dim: ui.Color.over_srgb(window, ink, 0.55)
+        accent: acc, accent_text: ui.Color.over_srgb(acc, ink, 0.3), on_accent: white
+        success: rgb(0x1b8553), warning: rgb(0x9c6e03), error: rgb(0xc30000)
+        scrim: ui.Color.from_rgb(0x000000, 0.32)
+    }
+}
+
+/// The text color with a little opacity: button and row backgrounds that work on
+/// any surface.
+fn Palette.tint(p: Palette, alpha: f32) -> ui.Color { p.fg.with_alpha(alpha) }
 
 /// A text color, size and weight. Digits are always the same width, so numbers
 /// that change don't jitter.
@@ -28,6 +85,15 @@ fn type<M>(mut v: ui.View<M>, size: f32, color: ui.Color, face: u8) -> ui.StyleI
     let font = ui.Font { size_pt: size, face, explicit_face: true, tabular_digits: true }
     v.style(ui.Style { font, color: .Some(color) })
 }
+
+/// Adwaita's text styles, at the interface's scale (13 pt body).
+fn body<M>(mut v: ui.View<M>, p: Palette) -> ui.StyleId { type(mut v, 13.0, p.fg, ui.FACE_REGULAR) }
+fn dim<M>(mut v: ui.View<M>, p: Palette) -> ui.StyleId { type(mut v, 13.0, p.dim, ui.FACE_REGULAR) }
+fn caption<M>(mut v: ui.View<M>, p: Palette) -> ui.StyleId { type(mut v, 11.0, p.dim, ui.FACE_REGULAR) }
+fn heading<M>(mut v: ui.View<M>, p: Palette) -> ui.StyleId { type(mut v, 13.0, p.fg, ui.FACE_BOLD) }
+fn title_4<M>(mut v: ui.View<M>, p: Palette) -> ui.StyleId { type(mut v, 15.0, p.fg, ui.FACE_BOLD) }
+fn title_2<M>(mut v: ui.View<M>, p: Palette) -> ui.StyleId { type(mut v, 19.0, p.fg, ui.FACE_BOLD) }
+fn title_1<M>(mut v: ui.View<M>, p: Palette) -> ui.StyleId { type(mut v, 24.0, p.fg, ui.FACE_BOLD) }
 
 /// Text in a single-line cell `w` points wide: whatever doesn't fit ends in `…`.
 fn cell<M>(mut v: ui.View<M>, key: str, text: str, w: f32, h: f32, style: ui.StyleId, justify: ui.Justify = .Start) {
@@ -51,84 +117,185 @@ fn fit<M>(mut v: ui.View<M>, text: str, font: ui.Font, w: f32) -> str {
     "${text[0..text.floor_char_boundary(lo)].trim()}…"
 }
 
-fn button<M>(mut v: ui.View<M>, key: str, label: str, move msg: M) {
-    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, move msg)
+@derive(Copy, Eq)
+enum Kind {
+    /// Normal button: background in the text color at 10 %.
+    Normal
+    /// No background until hovered, as in header bars.
+    Flat
+    /// The main action, in the accent color.
+    Suggested
+    /// Action that deletes something.
+    Destructive
 }
 
-/// Button that stays checked. The state also shows in the text and the border, not just the color.
-fn toggle<M>(mut v: ui.View<M>, key: str, label: str, on: bool, move msg: M) {
-    let st = v.style(ui.Style {
-        font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true, align: .Center }
-        color: .Some(if on { ink() } else { muted() })
-        bg: .Some(if on { blue().with_alpha(0.22) } else { surface() })
-        hover_bg: .Some(raised())
-        border: .Some(if on { blue() } else { line() })
-        border_w: 1.0
-        radius: 6.0
-        pad: ui.Insets.xy(10.0, 6.0)
+fn button_style<M>(mut v: ui.View<M>, p: Palette, kind: Kind, pill: bool) -> ui.StyleId {
+    let (fill, hover, pressed, ink) = match kind {
+        .Normal => (p.tint(0.1), p.tint(0.15), p.tint(0.3), p.fg)
+        .Flat => (ui.Color.clear(), p.tint(0.07), p.tint(0.16), p.fg)
+        .Suggested => (p.accent, ui.Color.over_srgb(p.accent, rgb(0xffffff), 0.1), ui.Color.over_srgb(p.accent, rgb(0x000000), 0.2), p.on_accent)
+        .Destructive => (p.tint(0.1), p.error.with_alpha(0.15), p.error.with_alpha(0.3), p.error)
+    }
+    v.style(ui.Style {
+        font: ui.Font { size_pt: 13.0, face: ui.FACE_BOLD, explicit_face: true, align: .Center }
+        color: .Some(ink)
+        bg: .Some(fill)
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(pressed)
+        radius: if pill { 17.0 } else { 6.0 }
+        pad: if pill { ui.Insets.xy(32.0, 8.0) } else { ui.Insets.xy(12.0, 7.0) }
     })
+}
+
+fn button<M>(mut v: ui.View<M>, p: Palette, key: str, label: str, move msg: M, kind: Kind = .Normal) {
+    let st = button_style(mut v, p, kind, false)
     v.button_styled(key, label, st, move msg)
-    v.describe_switch(on)
+}
+
+/// Wide, rounded button, the one used on status pages.
+fn pill<M>(mut v: ui.View<M>, p: Palette, key: str, label: str, move msg: M, kind: Kind = .Normal) {
+    let st = button_style(mut v, p, kind, true)
+    v.button_styled(key, label, st, move msg)
 }
 
 @derive(Copy, Eq)
-enum Icon { Previous, Play, Pause, Next, Stop }
+enum Icon { Previous, Play, Pause, Next, Stop, Search, Menu, Close, Shuffle, Repeat, RepeatOne, Speaker, Lyre }
 
-/// Button with a drawn icon: the system font doesn't always have these symbols.
-fn icon_button<M>(mut v: ui.View<M>, key: str, label: str, icon: Icon, size: f32, primary: bool, move msg: M) {
-    let st = v.style(ui.Style {
-        bg: .Some(if primary { ink() } else { surface() })
-        hover_bg: .Some(if primary { rgb(0xd4d4d8) } else { raised() })
-        radius: size / 2.0
-    })
+/// Button with a drawn symbolic icon: the system font doesn't always have these symbols.
+/// `on` leaves it checked, like a toggle button; `overlay`, for those inside a dialog.
+fn icon_button<M>(mut v: ui.View<M>, p: Palette, key: str, label: str, icon: Icon, size: f32, kind: Kind, on: bool, move msg: M, overlay: bool = false) {
+    let (fill, hover, pressed, ink) = match kind {
+        .Suggested => (p.accent, ui.Color.over_srgb(p.accent, rgb(0xffffff), 0.1), ui.Color.over_srgb(p.accent, rgb(0x000000), 0.2), p.on_accent)
+        .Normal => (p.tint(0.1), p.tint(0.15), p.tint(0.3), p.fg)
+        _ => (if on { p.tint(0.1) } else { ui.Color.clear() }, p.tint(if on { 0.15 } else { 0.07 }), p.tint(0.2), p.fg)
+    }
+    let round = kind is .Suggested || size >= 40.0
+    let st = v.style(ui.Style { bg: .Some(fill), hover_bg: .Some(hover), pressed_bg: .Some(pressed), radius: if round { size / 2.0 } else { 6.0 } })
     v.stack(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: st }) { mut v =>
         v.on_click(move msg)
         v.describe_label(label)
-        v.canvas("icon", ui.Size { w: size, h: size }) { mut c, _ => paint_icon(mut c, icon, size, if primary { bg() } else { ink() }) }
+        if on { v.describe_switch(true) }
+        v.canvas("icon", ui.Size { w: size, h: size }) { mut c, _ =>
+            // Inside a dialog the canvas has to go on the top layer, with its panel.
+            if overlay { c.set_overlay(true) }
+            glyph(mut c, icon, size, 16.0, ink)
+        }
     }
 }
 
-fn paint_icon(mut c: ui.canvas.Ctx, icon: Icon, size: f32, ink: ui.Color) {
-    let m = size / 2.0
-    let r = size * 0.19
+/// A symbolic icon designed at 16 px, drawn at `px` points in the center of a `box` box.
+fn glyph(mut c: ui.canvas.Ctx, icon: Icon, box: f32, px: f32, ink: ui.Color) {
+    let k = px / 16.0
+    let o = (box - px) / 2.0
+    let w = 2.0 * k
+    let pen = ui.canvas.StrokeStyle { width: w, ink, caps: ui.CAP_ROUND }
+    let flat = ui.canvas.StrokeStyle { width: w, ink }
+    let g = Grid { o, k }
     match icon {
-        .Play => arrow(mut c, m - r * 0.75, m + r * 1.1, m, r * 1.1, ink)
+        .Play => c.tri_solid(g.at(4.0, 2.5), g.at(13.5, 8.0), g.at(4.0, 13.5), ink, 0)
         .Pause => {
-            bar(mut c, m - r * 0.6, m, r, r * 0.6, ink)
-            bar(mut c, m + r * 0.6, m, r, r * 0.6, ink)
+            c.line(g.at(5.0, 3.0), g.at(5.0, 13.0), ui.canvas.StrokeStyle { width: 3.0 * k, ink })
+            c.line(g.at(11.0, 3.0), g.at(11.0, 13.0), ui.canvas.StrokeStyle { width: 3.0 * k, ink })
         }
-        .Stop => bar(mut c, m, m, r * 0.85, r * 1.7, ink)
+        .Stop => c.line(g.at(8.0, 3.5), g.at(8.0, 12.5), ui.canvas.StrokeStyle { width: 9.0 * k, ink })
         .Next => {
-            arrow(mut c, m - r, m + r * 0.6, m, r, ink)
-            bar(mut c, m + r * 0.9, m, r, r * 0.4, ink)
+            c.tri_solid(g.at(2.5, 3.0), g.at(11.0, 8.0), g.at(2.5, 13.0), ink, 0)
+            c.line(g.at(12.5, 3.0), g.at(12.5, 13.0), ui.canvas.StrokeStyle { width: 2.0 * k, ink })
         }
         .Previous => {
-            arrow(mut c, m + r, m - r * 0.6, m, r, ink)
-            bar(mut c, m - r * 0.9, m, r, r * 0.4, ink)
+            c.tri_solid(g.at(13.5, 3.0), g.at(5.0, 8.0), g.at(13.5, 13.0), ink, 0)
+            c.line(g.at(3.5, 3.0), g.at(3.5, 13.0), ui.canvas.StrokeStyle { width: 2.0 * k, ink })
+        }
+        .Search => {
+            c.arc(g.at(6.5, 6.5), 4.5 * k, 0.0, 6.2832, flat)
+            c.line(g.at(10.0, 10.0), g.at(14.0, 14.0), pen)
+        }
+        .Menu => {
+            c.line(g.at(2.0, 4.0), g.at(14.0, 4.0), pen)
+            c.line(g.at(2.0, 8.0), g.at(14.0, 8.0), pen)
+            c.line(g.at(2.0, 12.0), g.at(14.0, 12.0), pen)
+        }
+        .Close => {
+            c.line(g.at(4.0, 4.0), g.at(12.0, 12.0), pen)
+            c.line(g.at(12.0, 4.0), g.at(4.0, 12.0), pen)
+        }
+        .Shuffle => {
+            c.cubic_bezier(g.at(1.5, 4.5), g.at(7.0, 4.5), g.at(7.0, 11.5), g.at(12.5, 11.5), pen)
+            c.cubic_bezier(g.at(1.5, 11.5), g.at(7.0, 11.5), g.at(7.0, 4.5), g.at(12.5, 4.5), pen)
+            c.tri_solid(g.at(12.0, 2.0), g.at(15.5, 4.5), g.at(12.0, 7.0), ink, 0)
+            c.tri_solid(g.at(12.0, 9.0), g.at(15.5, 11.5), g.at(12.0, 14.0), ink, 0)
+        }
+        .Repeat | .RepeatOne => {
+            c.line(g.at(4.0, 4.5), g.at(11.0, 4.5), pen)
+            c.arc(g.at(11.5, 8.0), 3.5 * k, -1.5708, 1.5708, flat)
+            c.line(g.at(12.0, 11.5), g.at(5.0, 11.5), pen)
+            c.arc(g.at(4.5, 8.0), 3.5 * k, 1.5708, 4.7124, flat)
+            c.tri_solid(g.at(9.0, 1.5), g.at(12.5, 4.5), g.at(9.0, 7.5), ink, 0)
+            if icon is .RepeatOne { c.line(g.at(8.0, 6.5), g.at(8.0, 9.5), ui.canvas.StrokeStyle { width: 1.5 * k, ink }) }
+        }
+        .Speaker => {
+            c.line(g.at(2.0, 6.0), g.at(2.0, 10.0), ui.canvas.StrokeStyle { width: 3.0 * k, ink })
+            c.tri_solid(g.at(3.0, 6.0), g.at(8.0, 2.0), g.at(8.0, 14.0), ink, 0)
+            c.tri_solid(g.at(3.0, 6.0), g.at(8.0, 14.0), g.at(3.0, 10.0), ink, 0)
+            c.arc(g.at(9.0, 8.0), 3.0 * k, -0.9, 0.9, ui.canvas.StrokeStyle { width: 1.5 * k, ink })
+            c.arc(g.at(9.0, 8.0), 5.5 * k, -0.9, 0.9, ui.canvas.StrokeStyle { width: 1.5 * k, ink })
+        }
+        .Lyre => {
+            // The application's symbolic icon, the same drawing as its SVG.
+            c.line(g.at(3.0, 14.0), g.at(13.0, 14.0), flat)
+            c.line(g.at(3.0, 5.0), g.at(13.0, 5.0), flat)
+            c.line(g.at(6.0, 9.0), g.at(6.0, 13.0), flat)
+            c.line(g.at(10.0, 7.0), g.at(10.0, 13.0), flat)
+            c.cubic_bezier(g.at(5.0, 14.0), g.at(2.0, 12.0), g.at(2.0, 8.0), g.at(3.0, 5.0), pen)
+            c.cubic_bezier(g.at(3.0, 5.0), g.at(3.4, 3.6), g.at(2.8, 2.4), g.at(2.0, 1.5), pen)
+            c.cubic_bezier(g.at(11.0, 14.0), g.at(14.0, 12.0), g.at(14.0, 8.0), g.at(13.0, 5.0), pen)
+            c.cubic_bezier(g.at(13.0, 5.0), g.at(12.6, 3.6), g.at(13.2, 2.4), g.at(14.0, 1.5), pen)
         }
     }
 }
 
-/// Triangle with its base at `from` and its tip at `to`.
-fn arrow(mut c: ui.canvas.Ctx, from: f32, to: f32, y: f32, half: f32, ink: ui.Color) {
-    c.tri_solid(ui.canvas.Pt.new(from, y - half), ui.canvas.Pt.new(to, y), ui.canvas.Pt.new(from, y + half), ink, 0)
+/// A drawing grid: `k` points per unit, offset by `o` points.
+@derive(Copy)
+struct Grid { o: f32, k: f32 }
+
+fn Grid.at(g: Grid, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(g.o + x * g.k, g.o + y * g.k) }
+
+/// The application icon in color, drawn at `size` points: the lyre with its spectrum.
+fn app_icon(mut c: ui.canvas.Ctx, size: f32, accent: ui.Color) {
+    let k = size / 128.0
+    let g = Grid { o: 0.0, k }
+    c.line(g.at(28.0, 28.0), g.at(100.0, 28.0), ui.canvas.StrokeStyle { width: 6.0 * k, ink: rgb(0xdeddda) })
+    let tops: [f32; 4] = [66.0, 44.0, 54.0, 74.0]
+    let bar = ui.canvas.StrokeStyle { width: 8.0 * k, ink: accent }
+    let cap = ui.canvas.StrokeStyle { width: 8.0 * k, ink: ui.Color.over_srgb(accent, rgb(0xffffff), 0.5) }
+    for i in 0..4 {
+        let x = 49.0 + i.to_f32() * 10.0
+        c.line(g.at(x, tops[i]), g.at(x, 102.0), bar)
+        c.line(g.at(x, tops[i]), g.at(x, tops[i] + 2.0), cap)
+    }
+    let arm = ui.canvas.StrokeStyle { width: 10.0 * k, ink: rgb(0xa1724a), caps: ui.CAP_ROUND }
+    // The two arms, the right one mirroring the left.
+    for m in [0.0f32, 128.0] {
+        let s: f32 = if m > 0.0 { -1.0 } else { 1.0 }
+        c.cubic_bezier(g.at(m + s * 45.0, 103.0), g.at(m + s * 28.0, 95.0), g.at(m + s * 22.0, 75.0), g.at(m + s * 27.0, 57.0), arm)
+        c.cubic_bezier(g.at(m + s * 27.0, 57.0), g.at(m + s * 31.5, 42.0), g.at(m + s * 34.5, 31.0), g.at(m + s * 31.0, 19.0), arm)
+        c.cubic_bezier(g.at(m + s * 31.0, 19.0), g.at(m + s * 29.5, 13.0), g.at(m + s * 25.0, 10.5), g.at(m + s * 21.0, 10.5), arm)
+    }
+    c.line(g.at(34.0, 105.0), g.at(94.0, 105.0), ui.canvas.StrokeStyle { width: 14.0 * k, ink: rgb(0x986a44) })
+    c.line(g.at(34.0, 114.0), g.at(94.0, 114.0), ui.canvas.StrokeStyle { width: 4.0 * k, ink: rgb(0x63452c) })
 }
 
-/// Vertical rectangle centered on `x`.
-fn bar(mut c: ui.canvas.Ctx, x: f32, y: f32, half: f32, w: f32, ink: ui.Color) {
-    c.line(ui.canvas.Pt.new(x, y - half), ui.canvas.Pt.new(x, y + half), ui.canvas.StrokeStyle { width: w, ink })
-}
-
-/// Slider from 0 to 1. `send` receives the new fraction on click or drag.
-fn slide<M>(mut v: ui.View<M>, key: str, label: str, value: f32, w: f32, active: bool, send: |f32| -> M) {
+/// Slider from 0 to 1, like Adwaita's. `send` receives the new fraction on click or drag.
+fn slide<M>(mut v: ui.View<M>, p: Palette, key: str, label: str, value: f32, w: f32, active: bool, send: |f32| -> M) {
     let h: f32 = 20.0
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
         let at = std.num.clamp(value, 0.0, 1.0) * w
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, h / 2.0 - 2.0, w, 4.0), fill: raised(), radius: 2.0 })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, h / 2.0 - 2.0, w, 4.0), fill: p.tint(0.15), radius: 2.0 })
         if active {
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, h / 2.0 - 2.0, at, 4.0), fill: blue(), radius: 2.0 })
-            let knob = std.num.clamp(at - 6.0, 0.0, w - 12.0)
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(knob, h / 2.0 - 6.0, 12.0, 12.0), fill: ink(), radius: 6.0 })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, h / 2.0 - 2.0, at, 4.0), fill: p.accent, radius: 2.0 })
+            let knob = std.num.clamp(at - 9.0, 0.0, w - 18.0)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(knob, h / 2.0 - 9.0, 18.0, 18.0), fill: p.tint(0.2), radius: 9.0 })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(knob + 1.0, h / 2.0 - 8.0, 16.0, 16.0), fill: rgb(0xffffff), radius: 8.0 })
         }
         v.describe_label(label)
         v.describe_range(value * 100.0, 0.0, 100.0, true, true)
@@ -136,6 +303,42 @@ fn slide<M>(mut v: ui.View<M>, key: str, label: str, value: f32, w: f32, active:
     if active {
         v.on_drag { ev => if ev.kind is .Cancel { .None } else { .Some(send(ev.ratio_x())) } }
     }
+}
+
+/// Adwaita preferences group: title, optional description and a boxed list with
+/// separators between rows.
+fn group<M>(mut v: ui.View<M>, p: Palette, key: str, title: str, description: str, body: |mut ui.View<M>| -> ()) {
+    let head = heading(mut v, p)
+    let hint = dim(mut v, p)
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        if !title.is_empty() { v.text("title", title, head) }
+        if !description.is_empty() { v.text_box("description", description, .Fill, .Hug, hint) }
+        let card = v.style(ui.Style { bg: .Some(p.card), radius: 12.0, border: .Some(p.line), border_w: if p.dark { 0.0 } else { 1.0 }, clip_children: true })
+        v.col("list", ui.Box { style: card }) { mut v => body(mut v) }
+    }
+}
+
+/// A row of a boxed list. All but the first carry their separator on top.
+fn list_row<M>(mut v: ui.View<M>, p: Palette, i: u64, body: |mut ui.View<M>| -> ()) {
+    v.col_ix(i, ui.Box {}) { mut v =>
+        if i > 0 { v.rect("sep", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(p.line) }) }) }
+        let st = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0) })
+        v.row("row", ui.Box { h: .Fixed { pt: 50.0 }, gap: 12.0, align: .Center, style: st }) { mut v => body(mut v) }
+    }
+}
+
+/// A shortcut key, like those in GNOME's shortcuts window.
+fn keycap<M>(mut v: ui.View<M>, p: Palette, key: str, label: str) {
+    let st = v.style(ui.Style {
+        font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true, align: .Center }
+        color: .Some(p.fg)
+        bg: .Some(p.tint(0.08))
+        border: .Some(p.tint(0.2))
+        border_w: 1.0
+        radius: 5.0
+        pad: ui.Insets.xy(7.0, 3.0)
+    })
+    v.row(key, ui.Box { w: .Hug }) { mut v => v.label_styled(label, st) }
 }
 
 /// `1002 Hz` or `12.35 kHz`.

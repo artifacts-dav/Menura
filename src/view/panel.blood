@@ -4,25 +4,29 @@ const ART: f32 = 152.0
 const PANEL_PAD: f32 = 16.0
 const LABEL_W: f32 = 108.0
 
-fn panel(a: menura.app.App, h: f32, mut v: ui.View<menura.app.Msg>) {
-    let st = v.style(ui.Style { bg: .Some(surface()), pad: ui.Insets.all(PANEL_PAD) })
-    v.scroll("panel", ui.Box { w: .Fixed { pt: PANEL_W }, h: .Fixed { pt: h }, gap: 14.0, style: st }) { mut v =>
-        if a.shown() is .Some(i) { track(a, a.tracks[i], mut v) } else { nothing(a, mut v) }
-        signal(a, mut v)
+/// Adwaita sidebar with the song and what is known about the signal.
+fn panel(a: menura.app.App, p: Palette, h: f32, mut v: ui.View<menura.app.Msg>) {
+    v.row("side", ui.Box { w: .Fixed { pt: PANEL_W }, h: .Fixed { pt: h } }) { mut v =>
+        v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(p.line) }) })
+        let st = v.style(ui.Style { bg: .Some(p.sidebar), pad: ui.Insets.all(PANEL_PAD) })
+        v.scroll("panel", ui.Box { w: .Fixed { pt: PANEL_W - 1.0 }, h: .Fixed { pt: h }, gap: 18.0, style: st }) { mut v =>
+            if a.shown() is .Some(i) { track(a, p, a.tracks[i], mut v) } else { nothing(a, p, mut v) }
+            signal(a, p, mut v)
+        }
     }
 }
 
-fn nothing(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
-    let t = type(mut v, 13.0, muted(), ui.FACE_REGULAR)
+fn nothing(a: menura.app.App, p: Palette, mut v: ui.View<menura.app.Msg>) {
+    let t = dim(mut v, p)
     v.text("none", a.t(.NoTrack), t)
 }
 
-fn track(a: menura.app.App, t: menura.library.Track, mut v: ui.View<menura.app.Msg>) {
-    let title = type(mut v, 16.0, ink(), ui.FACE_SEMIBOLD)
-    let sub = type(mut v, 13.0, ink(), ui.FACE_REGULAR)
-    let dim = type(mut v, 12.0, muted(), ui.FACE_REGULAR)
+fn track(a: menura.app.App, p: Palette, t: menura.library.Track, mut v: ui.View<menura.app.Msg>) {
+    let title = title_4(mut v, p)
+    let sub = body(mut v, p)
+    let dim = type(mut v, 12.0, p.dim, ui.FACE_REGULAR)
     v.row("track", ui.Box { gap: 14.0 }) { mut v =>
-        art(a, mut v)
+        art(a, p, mut v)
         let w = PANEL_W - PANEL_PAD * 2.0 - ART - 14.0
         v.col("tags", ui.Box { w: .Fixed { pt: w }, gap: 4.0 }) { mut v =>
             // The fixed width makes long texts wrap to the next line.
@@ -52,27 +56,29 @@ fn position(a: menura.app.App, t: menura.library.Track) -> str {
     std.text.join(parts, " · ")
 }
 
-fn art(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
-    let st = v.style(ui.Style { bg: .Some(raised()), radius: 6.0, clip_children: true })
+fn art(a: menura.app.App, p: Palette, mut v: ui.View<menura.app.Msg>) {
+    let st = v.style(ui.Style { bg: .Some(p.tint(0.08)), radius: 8.0, clip_children: true })
     v.col("art", ui.Box { w: .Fixed { pt: ART }, h: .Fixed { pt: ART }, align: .Center, justify: .Center, style: st }) { mut v =>
         if a.art is .Some(img) {
             let k = ART / std.num.max(std.num.max(img.w, img.h), 1.0)
             v.image("img", ui.Size { w: img.w * k, h: img.h * k }, img.id)
             v.describe_image(a.t(.Cover))
         } else {
-            let t = type(mut v, 12.0, muted(), ui.FACE_REGULAR)
-            v.text("none", a.t(.NoCover), t)
+            // Opaque: with transparency the overlaps between curve segments show.
+            let ink = ui.Color.over_srgb(ui.Color.over_srgb(p.sidebar, p.fg, 0.08), p.fg, 0.3)
+            v.canvas("lyre", ui.Size { w: 64.0, h: 64.0 }) { mut c, _ => glyph(mut c, .Lyre, 64.0, 64.0, ink) }
+            v.describe_label(a.t(.NoCover))
         }
     }
 }
 
 /// What is known about the signal, from the file to the card.
-fn signal(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
+fn signal(a: menura.app.App, p: Palette, mut v: ui.View<menura.app.Msg>) {
     let active = !(a.phase is .Stopped)
     if a.shown() is .Some(i) {
         let t = a.tracks[i]
         let resolution = a.t(if t.bits == 0 { .Lossy } else if t.float { .FloatBits { n: t.bits } } else { .Bits { n: t.bits } })
-        section("file", a.t(.File), [
+        section(p, "file", a.t(.File), [
             (a.t(.Format), t.codec.clone()),
             (a.t(.SampleRate), "${a.khz(t.sample_rate)} kHz"),
             (a.t(.Resolution), resolution),
@@ -80,9 +86,9 @@ fn signal(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
             (a.t(.AvgBitrate), "${t.bitrate_kbps()} kb/s"),
         ], mut v)
     }
-    if active { section("driver", a.t(.AudioDriver), driver(a), mut v) }
+    if active { section(p, "driver", a.t(.AudioDriver), driver(a), mut v) }
     if a.hardware is .Some(h) {
-        section("hw", a.t(.KernelCard), [
+        section(p, "hw", a.t(.KernelCard), [
             (a.t(.Output), h.label.clone()),
             (a.t(.ActualRate), "${a.khz(h.sample_rate)} kHz"),
             (a.t(.Format), h.format.clone()),
@@ -115,17 +121,26 @@ fn driver(a: menura.app.App) -> Vec<(str, str)> {
     rows
 }
 
-fn section(key: str, title: str, rows: Vec<(str, str)>, mut v: ui.View<menura.app.Msg>) {
-    let head = type(mut v, 11.0, muted(), ui.FACE_SEMIBOLD)
-    let name = type(mut v, 12.0, muted(), ui.FACE_REGULAR)
-    let value = type(mut v, 12.0, ink(), ui.FACE_REGULAR)
-    v.col(key, ui.Box { gap: 3.0 }) { mut v =>
+/// A group of properties: title and a card with one row per item.
+fn section(p: Palette, key: str, title: str, rows: Vec<(str, str)>, mut v: ui.View<menura.app.Msg>) {
+    let head = heading(mut v, p)
+    let name = type(mut v, 12.0, p.dim, ui.FACE_REGULAR)
+    let value = type(mut v, 12.0, p.fg, ui.FACE_REGULAR)
+    let card = v.style(ui.Style { bg: .Some(p.card), radius: 12.0, border: .Some(p.line), border_w: if p.dark { 0.0 } else { 1.0 } })
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 8.0) })
+    let sep = v.style(ui.Style { bg: .Some(p.line) })
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
         v.text("title", title, head)
-        for i in 0..rows.len() {
-            v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
-                let w = PANEL_W - PANEL_PAD * 2.0 - LABEL_W - 8.0
-                v.text_box("k", rows[i].0, .Fixed { pt: LABEL_W }, .Hug, name)
-                v.text_box("v", rows[i].1, .Fixed { pt: w }, .Hug, value)
+        v.col("card", ui.Box { style: card }) { mut v =>
+            for i in 0..rows.len() {
+                v.col_ix(i, ui.Box {}) { mut v =>
+                    if i > 0 { v.rect("sep", ui.Box { h: .Fixed { pt: 1.0 }, style: sep }) }
+                    v.row("row", ui.Box { gap: 8.0, style: pad }) { mut v =>
+                        let w = PANEL_W - PANEL_PAD * 2.0 - LABEL_W - 8.0 - 26.0
+                        v.text_box("k", rows[i].0, .Fixed { pt: LABEL_W }, .Hug, name)
+                        v.text_box("v", rows[i].1, .Fixed { pt: w }, .Hug, value)
+                    }
+                }
             }
         }
     }

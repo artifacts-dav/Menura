@@ -1,32 +1,48 @@
 /// Window drawing. These are pure functions of the state: they don't change it, they only send `Msg`.
+///
+/// The layout follows a GNOME application: header bar with the title centered,
+/// a search bar that appears below it, content with a sidebar, and dialogs and menu on top.
 namespace menura.view
 
+const DIALOG_W: f32 = 460.0
+const MENU_W: f32 = 250.0
+const WEBSITE: str = "https://menura.artifacts.mx"
+const DEVELOPER: str = "David Rdz-Reveles"
+
 pub fn draw(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
+    let p = palette(a.dark(), a.accent)
     let w = v.width()
     let h = v.height()
-    let list_h = std.num.max(h - CHROME_H, menura.app.ROW_H)
-    let st = v.style(ui.Style { bg: .Some(bg()) })
-    // A stack so the signal window stays above everything.
+    let search = if a.search_visible() { SEARCH_H } else { 0.0 }
+    let list_h = std.num.max(h - CHROME_H - search, menura.app.ROW_H)
+    let st = v.style(ui.Style { bg: .Some(p.window) })
+    // A stack so the menu, toasts and dialogs stay above everything.
     v.stack("app", ui.Box.fill()) { mut v =>
         v.col("root", ui.Box { h: .Fill, style: st }) { mut v =>
-            top_bar(a, w, mut v)
-            v.row("body", ui.Box { h: .Fixed { pt: list_h + SEARCH_H + HEAD_H } }) { mut v =>
-                library(a, std.num.max(w - PANEL_W, 200.0), list_h, mut v)
-                panel(a, list_h + SEARCH_H + HEAD_H, mut v)
+            header_bar(a, p, w, mut v)
+            if a.search_visible() { search_bar(a, p, mut v) }
+            v.row("body", ui.Box { h: .Fixed { pt: list_h + HEAD_H } }) { mut v =>
+                library(a, p, std.num.max(w - PANEL_W, 200.0), list_h, mut v)
+                panel(a, p, list_h + HEAD_H, mut v)
             }
-            spectrum(a, w, mut v)
-            transport(a, w, mut v)
+            spectrum(a, p, w, mut v)
+            transport(a, p, w, mut v)
         }
-        signal_dialog(a, mut v)
+        toast(a, p, mut v)
+        main_menu(a, p, mut v)
+        dialog(a, p, mut v)
     }
     keys(a, mut v)
 }
 
 fn keys(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
     let none = ui.Mods {}
-    // With the folder editor open, the keyboard is for typing the path.
-    if a.folders_open {
-        v.key(.Escape, none, .ShowFolders)
+    // The library calls the shortcut key `cmd`: Ctrl on Linux.
+    let ctrl = ui.Mods { cmd: true }
+    // With a dialog open, the keyboard is its own: the dialog itself handles it.
+    if !(a.dialog is .None) { return }
+    if a.menu_open {
+        v.key(.Escape, none, .CloseMenu)
         return
     }
     v.key(.Space, none, .Toggle)
@@ -38,26 +54,38 @@ fn keys(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
     v.key(.Left, none, .SeekBy(-5000))
     v.key(.Right, none, .SeekBy(5000))
     v.key(.Escape, none, .Dismiss)
+    v.key(.F { n: 10 }, none, .Menu)
+    v.key(.Char { ch: 44 }, ctrl, .Open(.Preferences))
+    // With Ctrl held, the key arrives without Shift: "?" is Shift+/ on the US keyboard
+    // and Shift+' on the Spanish one. Both are accepted, and "?" in case it arrives already converted.
+    for ch in [63u32, 47, 39] { v.key(.Char { ch }, ui.Mods { cmd: true, shift: true }, .Open(.Shortcuts)) }
+    v.key(.Char { ch: 113 }, ctrl, .Quit)
 }
 
-fn top_bar(a: menura.app.App, w: f32, mut v: ui.View<menura.app.Msg>) {
-    let name = type(mut v, 15.0, ink(), ui.FACE_BOLD)
-    let dim = type(mut v, 12.0, muted(), ui.FACE_REGULAR)
-    let alert = type(mut v, 12.0, warning(), ui.FACE_MEDIUM)
-    let st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 0.0) })
-    v.row("top", ui.Box { h: .Fixed { pt: TOP_H }, gap: 12.0, align: .Center, style: st }) { mut v =>
-        v.text("name", "Menura", name)
-        v.text("count", summary(a), dim)
-        if a.message is .Some(m) {
-            cell(mut v, "message", "⚠ ${a.t(m)}", std.num.max(w - 800.0, 120.0), TOP_H, alert)
-            button(mut v, "dismiss", a.t(.DismissNotice), .Dismiss)
+// ── Header bar ───────────────────────────────────────────────────────────────
+
+fn header_bar(a: menura.app.App, p: Palette, w: f32, mut v: ui.View<menura.app.Msg>) {
+    let title = heading(mut v, p)
+    let sub = caption(mut v, p)
+    let st = v.style(ui.Style { bg: .Some(p.header), pad: ui.Insets.xy(6.0, 0.0) })
+    // Both sides are the same width so the title stays centered in the window.
+    let side = std.num.clamp((w - 220.0) / 2.0, 120.0, 440.0)
+    v.col("header", ui.Box { h: .Fixed { pt: HEADER_H }, style: st }) { mut v =>
+        v.row("bar", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.row("start", ui.Box { w: .Fixed { pt: side }, gap: 6.0, align: .Center }) { mut v =>
+                icon_button(mut v, p, "search", a.t(.Search), .Search, 34.0, .Flat, a.search_visible(), .ToggleSearch)
+            }
+            v.col("title", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 1.0 }) { mut v =>
+                v.text("name", "Menura", title)
+                v.text("summary", summary(a), sub)
+            }
+            v.row("end", ui.Box { w: .Fixed { pt: side }, gap: 6.0, align: .Center, justify: .End }) { mut v =>
+                signal_badge(a, p, mut v)
+                devices(a, p, std.num.min(side - 100.0, 240.0), mut v)
+                icon_button(mut v, p, "menu", a.t(.MainMenu), .Menu, 34.0, .Flat, a.menu_open, .Menu)
+            }
         }
-        v.space()
-        v.text("out", a.t(.Output), dim)
-        devices(a, mut v)
-        signal_badge(a, mut v)
-        button(mut v, "folders", a.t(.Settings), .ShowFolders)
-        button(mut v, "rescan", a.t(.Rescan), .Rescan)
+        v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(p.line) }) })
     }
 }
 
@@ -68,12 +96,12 @@ fn summary(a: menura.app.App) -> str {
     a.t(.Songs { n })
 }
 
-fn devices(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
+fn devices(a: menura.app.App, p: Palette, w: f32, mut v: ui.View<menura.app.Msg>) {
     let labels: Vec<str> = [device_label(a, d) for d in a.devices]
     let chosen: Option<u64> = .None
     for i in 0..a.devices.len() { if a.devices[i].name == a.settings.device { chosen = .Some(i) } }
-    v.row("device", ui.Box { w: .Fixed { pt: 250.0 }, h: .Fixed { pt: 34.0 } }) { mut v =>
-        ui.kit.select(mut v, "pick", a.settings.device, labels, chosen, a.device_menu, .Dark, .DeviceMenu) { i => .PickDevice(i) }
+    v.row("device", ui.Box { w: .Fixed { pt: std.num.max(w, 120.0) }, h: .Fixed { pt: 34.0 } }) { mut v =>
+        ui.kit.select(mut v, "pick", a.t(.Output), labels, chosen, a.device_menu, p.theme, .DeviceMenu) { i => .PickDevice(i) }
     }
 }
 
@@ -83,53 +111,216 @@ fn device_label(a: menura.app.App, d: menura.kernel.Device) -> str {
 
 /// The signal status next to the output, which almost always decides it. Clicking it
 /// opens a window with the reason.
-fn signal_badge(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
+fn signal_badge(a: menura.app.App, p: Palette, mut v: ui.View<menura.app.Msg>) {
     let .Some(j) = a.verdict() else { return }
-    let (color, mark) = look(j.quality)
+    let color = tone(p, j.quality)
     let pill = v.style(ui.Style {
-        bg: .Some(ui.Color.over_srgb(surface(), color, 0.14))
-        hover_bg: .Some(ui.Color.over_srgb(surface(), color, 0.26))
-        border: .Some(color.with_alpha(0.45))
-        border_w: 1.0
-        radius: 6.0
-        pad: ui.Insets.xy(10.0, 0.0)
+        bg: .Some(color.with_alpha(0.14))
+        hover_bg: .Some(color.with_alpha(0.24))
+        pressed_bg: .Some(color.with_alpha(0.34))
+        radius: 17.0
+        pad: ui.Insets.xy(12.0, 0.0)
     })
-    let sign = type(mut v, 13.0, color, ui.FACE_BOLD)
-    let strong = type(mut v, 12.0, ink(), ui.FACE_SEMIBOLD)
-    v.row("signal", ui.Box { w: .Hug, h: .Fixed { pt: 34.0 }, gap: 6.0, align: .Center, style: pill }) { mut v =>
-        v.on_click(.SignalInfo)
+    let strong = type(mut v, 12.0, color, ui.FACE_BOLD)
+    v.row("signal", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, gap: 6.0, align: .Center, style: pill }) { mut v =>
+        v.on_click(.Open(.Signal))
         let label = verdict_label(a, j)
         v.describe_label(a.t(.SignalBadge { label: label.clone() }))
-        v.text("mark", mark, sign)
+        v.text("mark", mark(j.quality), strong)
         v.text("label", label, strong)
     }
 }
 
-/// Window with the full verdict on the signal.
-fn signal_dialog(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
-    if !a.signal_open { return }
-    let .Some(j) = a.verdict() else { return }
-    let (color, mark) = look(j.quality)
-    let sign = type(mut v, 15.0, color, ui.FACE_BOLD)
-    let strong = type(mut v, 14.0, ink(), ui.FACE_SEMIBOLD)
-    let why = type(mut v, 13.0, rgb(0xd4d4d8), ui.FACE_REGULAR)
-    let card = v.style(ui.Style {
-        bg: .Some(ui.Color.over_srgb(surface(), color, 0.12))
-        radius: 6.0
-        pad: ui.Insets.xy(12.0, 10.0)
+// ── Main menu ────────────────────────────────────────────────────────────────
+
+/// The hamburger menu: a popover below the button, in the right corner.
+fn main_menu(a: menura.app.App, p: Palette, mut v: ui.View<menura.app.Msg>) {
+    if !a.menu_open { return }
+    let veil = v.style(ui.Style { bg: .Some(ui.Color.clear()), overlay: true, pad: ui.Insets { left: 0.0, top: HEADER_H - 4.0, right: 6.0, bottom: 0.0 } })
+    let pop = v.style(ui.Style {
+        bg: .Some(p.dialog), radius: 12.0, border: .Some(p.line), border_w: 1.0, overlay: true
+        shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: if p.dark { 0.5 } else { 0.18 }
+        pad: ui.Insets.all(6.0)
     })
-    ui.kit.dialog(mut v, "signal", true, a.t(.SignalTitle), .Dark, .SignalInfo) { mut v =>
-        // With the window open, outside shortcuts don't arrive: Escape has to close it from here.
-        v.key(.Escape, ui.Mods {}, .SignalInfo)
-        v.col("verdict", ui.Box { gap: 6.0, style: card }) { mut v =>
-            v.row("line", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.text("mark", mark, sign)
-                v.text("label", verdict_label(a, j), strong)
-            }
-            v.text_box("reason", verdict_reason(a, j.reason), .Fill, .Hug, why)
+    // Clicking outside closes it, like a GTK popover.
+    v.row("menu", ui.Box { h: .Fill, justify: .End, style: veil }) { mut v =>
+        v.on_click(.CloseMenu)
+        v.col("popover", ui.Box { w: .Fixed { pt: MENU_W }, style: pop }) { mut v =>
+            menu_item(a, p, 0, a.t(.Rescan), "", .Rescan, mut v)
+            menu_separator(p, 1, mut v)
+            menu_item(a, p, 2, a.t(.Preferences), "Ctrl+,", .Open(.Preferences), mut v)
+            menu_item(a, p, 3, a.t(.Shortcuts), "Ctrl+?", .Open(.Shortcuts), mut v)
+            menu_item(a, p, 4, a.t(.About), "", .Open(.About), mut v)
+            menu_separator(p, 5, mut v)
+            menu_item(a, p, 6, a.t(.Quit), "Ctrl+Q", .Quit, mut v)
         }
     }
 }
+
+fn menu_item(a: menura.app.App, p: Palette, i: u64, label: str, shortcut: str, move msg: menura.app.Msg, mut v: ui.View<menura.app.Msg>) {
+    let _ = a
+    let text = body(mut v, p)
+    let keys = dim(mut v, p)
+    let st = v.style(ui.Style { hover_bg: .Some(p.tint(0.07)), pressed_bg: .Some(p.tint(0.16)), radius: 6.0, pad: ui.Insets.xy(12.0, 0.0), overlay: true })
+    v.row_ix(i, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(label)
+        v.text("label", label, text)
+        v.space()
+        if !shortcut.is_empty() { v.text("keys", shortcut, keys) }
+    }
+}
+
+fn menu_separator(p: Palette, i: u64, mut v: ui.View<menura.app.Msg>) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 6.0), overlay: true })
+    v.col_ix(i, ui.Box { style: st }) { mut v =>
+        v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(p.line), overlay: true }) })
+    }
+}
+
+// ── Dialogs ──────────────────────────────────────────────────────────────────
+
+fn dialog(a: menura.app.App, p: Palette, mut v: ui.View<menura.app.Msg>) {
+    match a.dialog {
+        .None => {}
+        .Signal => if a.verdict() is .Some(j) {
+            dialog_frame(a, p, "signal", a.t(.SignalTitle), DIALOG_W, mut v) { mut v => signal_body(a, p, j, mut v) }
+        }
+        .Preferences => dialog_frame(a, p, "preferences", a.t(.Preferences), 640.0, mut v) { mut v => preferences(a, p, mut v) }
+        .Shortcuts => dialog_frame(a, p, "shortcuts", a.t(.Shortcuts), 520.0, mut v) { mut v => shortcuts(a, p, mut v) }
+        .About => dialog_frame(a, p, "about", a.t(.About), 380.0, mut v) { mut v => about(a, p, mut v) }
+    }
+}
+
+/// An Adwaita dialog: veil over the window, rounded panel and header with the title
+/// centered and the close button. Clicking outside or Escape closes it.
+fn dialog_frame(
+    a: menura.app.App, p: Palette, key: str, title: str, width: f32, mut v: ui.View<menura.app.Msg>,
+    content: |mut ui.View<menura.app.Msg>| -> (),
+) {
+    let veil = v.style(ui.Style { bg: .Some(p.scrim), overlay: true })
+    let panel = v.style(ui.Style {
+        bg: .Some(p.dialog), radius: 14.0, overlay: true, clip_children: true
+        border: .Some(if p.dark { p.tint(0.08) } else { ui.Color.clear() }), border_w: if p.dark { 1.0 } else { 0.0 }
+        shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: if p.dark { 0.6 } else { 0.25 }
+    })
+    let head = heading(mut v, p)
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 24.0, top: 6.0, right: 24.0, bottom: 24.0 }, overlay: true })
+    let max_h = std.num.max(v.height() - 80.0, 200.0)
+    v.col(key, ui.Box { h: .Fill, align: .Center, justify: .Center, style: veil }) { mut v =>
+        v.on_click(.CloseDialog)
+        v.col("panel", ui.Box { w: .Fixed { pt: width }, max_h, style: panel }) { mut v =>
+            v.key(.Escape, ui.Mods {}, .CloseDialog)
+            v.row("head", ui.Box { h: .Fixed { pt: HEADER_H }, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(6.0, 0.0), overlay: true }) }) { mut v =>
+                v.spacer("start", .Fixed { pt: 34.0 }, .Fixed { pt: 1.0 })
+                v.row("title", ui.Box { justify: .Center }) { mut v => v.text("t", title, head) }
+                icon_button(mut v, p, "close", a.t(.Close), .Close, 34.0, .Flat, false, .CloseDialog, true)
+            }
+            v.scroll("content", ui.Box { h: .Hug, max_h: max_h - HEADER_H, gap: 18.0, style: pad }) { mut v => content(mut v) }
+        }
+    }
+}
+
+fn signal_body(a: menura.app.App, p: Palette, j: menura.chain.Verdict, mut v: ui.View<menura.app.Msg>) {
+    let color = tone(p, j.quality)
+    let sign = type(mut v, 15.0, color, ui.FACE_BOLD)
+    let why = body(mut v, p)
+    let card = v.style(ui.Style { bg: .Some(color.with_alpha(0.12)), radius: 12.0, pad: ui.Insets.xy(14.0, 12.0), overlay: true })
+    v.col("verdict", ui.Box { gap: 8.0, style: card }) { mut v =>
+        v.row("line", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text("mark", mark(j.quality), sign)
+            v.text("label", verdict_label(a, j), sign)
+        }
+        v.text_box("reason", verdict_reason(a, j.reason), .Fill, .Hug, why)
+    }
+}
+
+/// Keyboard shortcuts window, like the one in GNOME applications.
+fn shortcuts(a: menura.app.App, p: Palette, mut v: ui.View<menura.app.Msg>) {
+    let general: Vec<(str, str)> = [
+        ("Ctrl+,", a.t(.Preferences)),
+        ("Ctrl+?", a.t(.Shortcuts)),
+        ("F10", a.t(.MainMenu)),
+        ("Esc", a.t(.KeyEscape)),
+        ("Ctrl+Q", a.t(.Quit)),
+    ]
+    let playback: Vec<(str, str)> = [
+        (a.t(.KeySpace), a.t(.KeyToggle)),
+        ("Enter", a.t(.KeyPlaySelected)),
+        ("← →", a.t(.KeySeek)),
+        ("↑ ↓", a.t(.KeyMove)),
+        (a.t(.KeyPages), a.t(.KeyMovePage)),
+    ]
+    shortcut_group(a, p, "general", a.t(.General), general, mut v)
+    shortcut_group(a, p, "playback", a.t(.Playback), playback, mut v)
+}
+
+fn shortcut_group(a: menura.app.App, p: Palette, key: str, title: str, items: Vec<(str, str)>, mut v: ui.View<menura.app.Msg>) {
+    let _ = a
+    let label = body(mut v, p)
+    group(mut v, p, key, title, "") { mut v =>
+        for i in 0..items.len() {
+            list_row(mut v, p, i) { mut v =>
+                v.text("what", items[i].1, label)
+                v.space()
+                keycap(mut v, p, "keys", items[i].0)
+            }
+        }
+    }
+}
+
+/// "About" window: icon, name, author, version, website and license.
+fn about(a: menura.app.App, p: Palette, mut v: ui.View<menura.app.Msg>) {
+    let name = title_1(mut v, p)
+    let who = body(mut v, p)
+    let small = caption(mut v, p)
+    let centered = v.style(ui.Style { font: ui.Font { size_pt: 13.0, align: .Center }, color: .Some(p.fg) })
+    let fine = v.style(ui.Style { font: ui.Font { size_pt: 11.0, align: .Center }, color: .Some(p.dim) })
+    let version = v.style(ui.Style {
+        font: ui.Font { size_pt: 12.0, face: ui.FACE_BOLD, explicit_face: true, align: .Center }
+        color: .Some(p.accent_text), bg: .Some(p.accent.with_alpha(0.15)), radius: 12.0, pad: ui.Insets.xy(12.0, 3.0), overlay: true
+    })
+    v.col("about", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        let accent = p.accent
+        v.canvas("icon", ui.Size { w: 128.0, h: 128.0 }) { mut c, _ =>
+            c.set_overlay(true)
+            app_icon(mut c, 128.0, accent)
+        }
+        v.decorative()
+        v.text("name", "Menura", name)
+        v.text("developer", DEVELOPER, who)
+        v.row("version", ui.Box { w: .Hug }) { mut v => v.label_styled(a.t(.Version { v: VERSION }), version) }
+        v.text_box("summary", a.t(.AboutSummary), .Fill, .Hug, centered)
+        button(mut v, p, "website", a.t(.Website), .OpenUrl(WEBSITE), .Flat)
+        v.text_box("license", a.t(.LicenseText), .Fill, .Hug, fine)
+        v.text("copyright", "© 2026 ${DEVELOPER}", small)
+    }
+}
+
+const VERSION: str = "0.1.0"
+
+// ── Toast ────────────────────────────────────────────────────────────────────
+
+/// An Adwaita "toast" at the bottom center, which goes away on its own after a few seconds.
+fn toast(a: menura.app.App, p: Palette, mut v: ui.View<menura.app.Msg>) {
+    let .Some(m) = a.message else { return }
+    let text = type(mut v, 13.0, rgb(0xffffff), ui.FACE_REGULAR)
+    let bubble = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(if p.dark { 0x48484c } else { 0x303034 }, 0.97)), radius: 20.0, overlay: true
+        pad: ui.Insets { left: 18.0, top: 0.0, right: 4.0, bottom: 0.0 }
+        shadow_blur: 14.0, shadow_dy: 3.0, shadow_alpha: 0.3
+    })
+    let area = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: TRANSPORT_H + 12.0 }, overlay: true, blocks_input: false })
+    let light = palette(true, a.accent)
+    v.col("toast", ui.Box { h: .Fill, align: .Center, justify: .End, style: area }) { mut v =>
+        v.row("bubble", ui.Box { w: .Hug, max_w: 640.0, h: .Fixed { pt: 40.0 }, gap: 8.0, align: .Center, style: bubble }) { mut v =>
+            v.text("message", a.t(m), text)
+            icon_button(mut v, light, "dismiss", a.t(.DismissNotice), .Close, 32.0, .Flat, false, .Dismiss, true)
+        }
+    }
+}
+
+// ── Signal ───────────────────────────────────────────────────────────────────
 
 fn verdict_label(a: menura.app.App, j: menura.chain.Verdict) -> str {
     a.t(match j.label() {
@@ -154,48 +345,62 @@ fn verdict_reason(a: menura.app.App, r: menura.chain.Reason) -> str {
     })
 }
 
-fn look(q: menura.chain.Quality) -> (ui.Color, str) {
+/// Adwaita's status colors: success, neutral and warning.
+fn tone(p: Palette, q: menura.chain.Quality) -> ui.Color {
     match q {
-        .Exact => (good(), "✓")
-        .Unsure => (muted(), "?")
-        .Altered => (warning(), "!")
+        .Exact => p.success
+        .Unsure => p.dim
+        .Altered => p.warning
     }
 }
 
-fn transport(a: menura.app.App, w: f32, mut v: ui.View<menura.app.Msg>) {
-    let time = type(mut v, 12.0, muted(), ui.FACE_REGULAR)
-    let st = v.style(ui.Style { bg: .Some(surface()), pad: ui.Insets.xy(16.0, 6.0) })
+fn mark(q: menura.chain.Quality) -> str {
+    match q {
+        .Exact => "✓"
+        .Unsure => "?"
+        .Altered => "!"
+    }
+}
+
+// ── Transport ────────────────────────────────────────────────────────────────
+
+fn transport(a: menura.app.App, p: Palette, w: f32, mut v: ui.View<menura.app.Msg>) {
+    let time = caption(mut v, p)
+    let st = v.style(ui.Style { bg: .Some(p.header), pad: ui.Insets.xy(16.0, 6.0) })
     let total = a.duration_ms()
     let active = total > 0
     let inner = w - 32.0
-    v.col("transport", ui.Box { h: .Fixed { pt: TRANSPORT_H }, gap: 4.0, style: st }) { mut v =>
-        v.row("seek", ui.Box { h: .Fixed { pt: 22.0 }, gap: 10.0, align: .Center }) { mut v =>
+    v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(p.line) }) })
+    v.col("transport", ui.Box { h: .Fixed { pt: TRANSPORT_H - 1.0 }, gap: 2.0, style: st }) { mut v =>
+        v.row("seek", ui.Box { h: .Fixed { pt: 24.0 }, gap: 10.0, align: .Center }) { mut v =>
             cell(mut v, "at", menura.library.clock(a.position_ms), 56.0, 20.0, time, .End)
             let at = if active { (a.position_ms.to_f64() / total.to_f64()).to_f32() } else { 0.0 }
-            slide(mut v, "bar", a.t(.Position), at, std.num.max(inner - 132.0, 60.0), active) { x => .SeekTo(x) }
+            slide(mut v, p, "bar", a.t(.Position), at, std.num.max(inner - 132.0, 60.0), active) { x => .SeekTo(x) }
             cell(mut v, "total", menura.library.clock(total), 56.0, 20.0, time)
         }
-        v.row("controls", ui.Box { h: .Fixed { pt: 50.0 }, align: .Center }) { mut v =>
-            let side = std.num.max((inner - 252.0) / 2.0, 100.0)
-            v.row("modes", ui.Box { w: .Fixed { pt: side }, gap: 8.0, align: .Center }) { mut v =>
-                toggle(mut v, "shuffle", a.t(.Shuffle), a.settings.shuffle, .Shuffle)
+        v.row("controls", ui.Box { h: .Fixed { pt: 56.0 }, align: .Center }) { mut v =>
+            let side = std.num.max((inner - 240.0) / 2.0, 100.0)
+            v.row("modes", ui.Box { w: .Fixed { pt: side }, gap: 6.0, align: .Center }) { mut v =>
+                icon_button(mut v, p, "shuffle", a.t(.Shuffle), .Shuffle, 34.0, .Flat, a.settings.shuffle, .Shuffle)
                 let label = a.t(match a.settings.repeat {
                     .Off => .Repeat
                     .All => .RepeatAll
                     .One => .RepeatOne
                 })
-                toggle(mut v, "repeat", label, !(a.settings.repeat is .Off), .Repeat)
+                let icon: Icon = if a.settings.repeat is .One { .RepeatOne } else { .Repeat }
+                icon_button(mut v, p, "repeat", label, icon, 34.0, .Flat, !(a.settings.repeat is .Off), .Repeat)
             }
-            v.row("buttons", ui.Box { w: .Fixed { pt: 252.0 }, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
-                icon_button(mut v, "previous", a.t(.Previous), .Previous, 40.0, false, .Previous)
+            v.row("buttons", ui.Box { w: .Fixed { pt: 240.0 }, gap: 10.0, align: .Center, justify: .Center }) { mut v =>
+                icon_button(mut v, p, "previous", a.t(.Previous), .Previous, 40.0, .Flat, false, .Previous)
                 let playing = a.phase is .Playing
-                icon_button(mut v, "toggle", a.t(if playing { .Pause } else { .Play }), if playing { .Pause } else { .Play }, 48.0, true, .Toggle)
-                icon_button(mut v, "stop", a.t(.Stop), .Stop, 40.0, false, .Stop)
-                icon_button(mut v, "next", a.t(.Next), .Next, 40.0, false, .Next)
+                icon_button(mut v, p, "toggle", a.t(if playing { .Pause } else { .Play }), if playing { .Pause } else { .Play }, 48.0, .Suggested, false, .Toggle)
+                icon_button(mut v, p, "stop", a.t(.Stop), .Stop, 40.0, .Flat, false, .Stop)
+                icon_button(mut v, p, "next", a.t(.Next), .Next, 40.0, .Flat, false, .Next)
             }
-            v.row("volume", ui.Box { w: .Fixed { pt: side }, gap: 10.0, align: .Center, justify: .End }) { mut v =>
-                v.text("label", a.t(.Volume), time)
-                slide(mut v, "bar", a.t(.Volume), a.settings.volume.to_f32() / 100.0, 120.0, true) { x => .Volume(x) }
+            v.row("volume", ui.Box { w: .Fixed { pt: side }, gap: 8.0, align: .Center, justify: .End }) { mut v =>
+                v.canvas("speaker", ui.Size { w: 20.0, h: 20.0 }) { mut c, _ => glyph(mut c, .Speaker, 20.0, 16.0, p.fg) }
+                v.decorative()
+                slide(mut v, p, "bar", a.t(.Volume), a.settings.volume.to_f32() / 100.0, 120.0, true) { x => .Volume(x) }
                 cell(mut v, "value", volume_label(a, a.settings.volume), 60.0, 20.0, time, .End)
             }
         }

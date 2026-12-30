@@ -8,42 +8,88 @@ fn visible(top: f32, h: f32, count: u64) -> ui.ListAt {
     ui.ListAt { first, end, anchor: first, top: first.to_f32() * row - top, sticky: .None, count }
 }
 
-fn library(a: menura.app.App, w: f32, h: f32, mut v: ui.View<menura.app.Msg>) {
-    v.col("library", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h + SEARCH_H + HEAD_H } }) { mut v =>
-        if a.folders_open { folders(a, w, mut v) } else {
+/// The library: the song list or, if there's nothing to show, a status page.
+fn library(a: menura.app.App, p: Palette, w: f32, h: f32, mut v: ui.View<menura.app.Msg>) {
+    let st = v.style(ui.Style { bg: .Some(p.view) })
+    v.col("library", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h + HEAD_H }, style: st }) { mut v =>
+        if a.tracks.is_empty() { empty(a, p, mut v) }
+        else if a.matches.is_empty() { no_matches(a, p, mut v) }
+        else {
             let cols = columns(w)
-            search(a, mut v)
-            list_head(a, cols, mut v)
-            if a.tracks.is_empty() { empty(a, mut v) }
-            else if a.matches.is_empty() { no_matches(a, mut v) }
-            else { rows(a, cols, w, h, mut v) }
+            list_head(a, p, cols, mut v)
+            rows(a, p, cols, w, h, mut v)
         }
     }
 }
 
-fn search(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
-    let dim = type(mut v, 12.0, muted(), ui.FACE_REGULAR)
-    let pad = v.style(ui.Style { pad: ui.Insets.xy(GAP, 0.0) })
-    v.row("search", ui.Box { h: .Fixed { pt: SEARCH_H }, gap: 10.0, align: .Center, style: pad }) { mut v =>
-        let st = v.style(ui.Style {
-            bg: .Some(surface()), border: .Some(line()), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(10.0, 6.0)
-            color: .Some(ink())
-        })
-        v.field("query", a.t(.SearchLabel), a.query, ui.FieldSpec { style: st }) { move s => .Search(s) }
-        // Escape clears the search box before anything else.
-        if !a.query.is_empty() { v.on_key(.Escape, ui.Mods {}, .Search("")) }
-        if a.query.is_empty() { v.text("hint", a.t(.Search), dim) }
-        else { button(mut v, "clear", a.t(.Clear), .Search("")) }
+/// Where the search field is, to give it focus when the bar opens.
+pub fn search_id() -> ui.Id {
+    ui.key("app").child("root").child("search").child("entry").child("box").child("query")
+}
+
+/// Adwaita search bar: below the header, with the field centered.
+fn search_bar(a: menura.app.App, p: Palette, mut v: ui.View<menura.app.Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(p.header) })
+    v.col("search", ui.Box { h: .Fixed { pt: SEARCH_H }, style: bar }) { mut v =>
+        v.row("entry", ui.Box { h: .Fill, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+            let field = v.style(ui.Style {
+                bg: .Some(p.tint(0.1)), radius: 6.0, pad: ui.Insets { left: 34.0, top: 6.0, right: 10.0, bottom: 6.0 }
+                color: .Some(p.fg)
+            })
+            v.stack("box", ui.Box { w: .Fixed { pt: 360.0 }, h: .Fixed { pt: 34.0 } }) { mut v =>
+                v.field("query", a.t(.SearchLabel), a.query, ui.FieldSpec { style: field }) { move s => .Search(s) }
+                // Escape clears and closes the bar, as in GNOME.
+                v.on_key(.Escape, ui.Mods {}, .ToggleSearch)
+                v.canvas("icon", ui.Size { w: 34.0, h: 34.0 }) { mut c, _ => glyph(mut c, .Search, 34.0, 16.0, p.dim) }
+                v.decorative()
+            }
+        }
+        v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(p.line) }) })
     }
 }
 
-fn no_matches(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
-    let title = type(mut v, 16.0, ink(), ui.FACE_MEDIUM)
-    let hint = type(mut v, 13.0, muted(), ui.FACE_REGULAR)
-    v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
-        v.text("t", a.t(.NoMatches { query: a.query.trim().clone() }), title)
-        v.text("h", a.t(.SearchFields), hint)
-        button(mut v, "clear", a.t(.ClearSearch), .Search(""))
+/// Adwaita status page: large icon, title, description and actions.
+fn status_page(
+    p: Palette, key: str, icon: Icon, title: str, description: str, mut v: ui.View<menura.app.Msg>,
+    actions: |mut ui.View<menura.app.Msg>| -> (),
+) {
+    let big = title_1(mut v, p)
+    let text = type(mut v, 13.0, p.fg, ui.FACE_REGULAR)
+    v.col(key, ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+        v.canvas("icon", ui.Size { w: 96.0, h: 96.0 }) { mut c, _ => glyph(mut c, icon, 96.0, 96.0, p.dim) }
+        v.decorative()
+        v.spacer("gap", .Fixed { pt: 1.0 }, .Fixed { pt: 12.0 })
+        v.text("title", title, big)
+        if !description.is_empty() {
+            let centered = v.style(ui.Style { font: ui.Font { size_pt: 13.0, explicit_face: true, align: .Center }, color: .Some(p.fg) })
+            let _ = text
+            v.text_box("description", description, .Fixed { pt: 420.0 }, .Hug, centered)
+        }
+        v.spacer("gap2", .Fixed { pt: 1.0 }, .Fixed { pt: 12.0 })
+        v.col("actions", ui.Box { w: .Hug, gap: 12.0, align: .Center }) { mut v => actions(mut v) }
+    }
+}
+
+fn empty(a: menura.app.App, p: Palette, mut v: ui.View<menura.app.Msg>) {
+    if a.scanning {
+        status_page(p, "empty", .Lyre, a.t(.ReadingLibrary), a.t(.Reading { done: a.done, total: a.total }), mut v) { mut _v => {} }
+        return
+    }
+    if a.settings.folders.is_empty() {
+        status_page(p, "empty", .Lyre, a.t(.AddMusicTitle), a.t(.AddMusicHint), mut v) { mut v =>
+            pill(mut v, p, "add", a.t(.AddFolder), .Browse, .Suggested)
+            button(mut v, p, "prefs", a.t(.Preferences), .Open(.Preferences), .Flat)
+        }
+        return
+    }
+    status_page(p, "empty", .Lyre, a.t(.NoSongs), a.t(.AddFolderHint), mut v) { mut v =>
+        pill(mut v, p, "prefs", a.t(.Preferences), .Open(.Preferences))
+    }
+}
+
+fn no_matches(a: menura.app.App, p: Palette, mut v: ui.View<menura.app.Msg>) {
+    status_page(p, "empty", .Search, a.t(.NoMatches { query: a.query.trim().clone() }), a.t(.SearchFields), mut v) { mut v =>
+        pill(mut v, p, "clear", a.t(.ClearSearch), .Search(""))
     }
 }
 
@@ -51,47 +97,55 @@ fn no_matches(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
 @derive(Copy)
 struct Columns { title: f32, artist: f32, album: f32 }
 
-const NUMBER_W: f32 = 48.0
-const FORMAT_W: f32 = 132.0
-const TIME_W: f32 = 60.0
+const NUMBER_W: f32 = 40.0
+const FORMAT_W: f32 = 120.0
+const TIME_W: f32 = 56.0
 const GAP: f32 = 12.0
 const BAR_W: f32 = 12.0
 
 fn columns(w: f32) -> Columns {
-    let free = std.num.max(w - BAR_W - NUMBER_W - FORMAT_W - TIME_W - GAP * 6.0, 90.0)
+    let free = std.num.max(w - BAR_W - NUMBER_W - FORMAT_W - TIME_W - GAP * 7.0, 90.0)
     Columns { title: free * 0.40, artist: free * 0.28, album: free * 0.32 }
 }
 
-fn list_head(a: menura.app.App, c: Columns, mut v: ui.View<menura.app.Msg>) {
-    let st = v.style(ui.Style { bg: .Some(surface()), pad: ui.Insets.xy(GAP / 2.0, 0.0) })
-    let t = type(mut v, 11.0, muted(), ui.FACE_MEDIUM)
-    v.row("head", ui.Box { h: .Fixed { pt: HEAD_H }, gap: GAP, align: .Center, style: st }) { mut v =>
-        cell(mut v, "n", a.t(.Number), NUMBER_W, HEAD_H, t, .End)
-        cell(mut v, "title", a.t(.Title), c.title, HEAD_H, t)
-        cell(mut v, "artist", a.t(.Artist), c.artist, HEAD_H, t)
-        cell(mut v, "album", a.t(.Album), c.album, HEAD_H, t)
-        cell(mut v, "format", a.t(.Format), FORMAT_W, HEAD_H, t)
-        cell(mut v, "time", a.t(.Duration), TIME_W, HEAD_H, t, .End)
+fn list_head(a: menura.app.App, p: Palette, c: Columns, mut v: ui.View<menura.app.Msg>) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(GAP, 0.0) })
+    let t = type(mut v, 12.0, p.dim, ui.FACE_BOLD)
+    v.col("head", ui.Box { h: .Fixed { pt: HEAD_H } }) { mut v =>
+        v.row("cells", ui.Box { h: .Fill, gap: GAP, align: .Center, style: st }) { mut v =>
+            cell(mut v, "n", a.t(.Number), NUMBER_W, HEAD_H - 1.0, t, .End)
+            cell(mut v, "title", a.t(.Title), c.title, HEAD_H - 1.0, t)
+            cell(mut v, "artist", a.t(.Artist), c.artist, HEAD_H - 1.0, t)
+            cell(mut v, "album", a.t(.Album), c.album, HEAD_H - 1.0, t)
+            cell(mut v, "format", a.t(.Format), FORMAT_W, HEAD_H - 1.0, t)
+            cell(mut v, "time", a.t(.Duration), TIME_W, HEAD_H - 1.0, t, .End)
+        }
+        v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(p.line) }) })
     }
 }
 
-fn rows(a: menura.app.App, c: Columns, w: f32, h: f32, mut v: ui.View<menura.app.Msg>) {
+fn rows(a: menura.app.App, p: Palette, c: Columns, w: f32, h: f32, mut v: ui.View<menura.app.Msg>) {
     let count = a.matches.len()
     let top = std.num.clamp(a.top, 0.0, std.num.max(count.to_f32() * menura.app.ROW_H - h, 0.0))
     let at = visible(top, h, count)
-    let normal = type(mut v, 13.0, ink(), ui.FACE_REGULAR)
-    let strong = type(mut v, 13.0, ink(), ui.FACE_SEMIBOLD)
-    let dim = type(mut v, 13.0, muted(), ui.FACE_REGULAR)
+    let normal = body(mut v, p)
+    let strong = type(mut v, 13.0, p.accent_text, ui.FACE_BOLD)
+    let quiet = dim(mut v, p)
     let now = a.queue.current()
     v.row("rows", ui.Box { h: .Fixed { pt: h } }) { mut v =>
         v.list("list", ui.Box { w: .Fixed { pt: w - BAR_W }, h: .Fixed { pt: h } }, at) { mut v =>
-            for p in at.first..at.end {
-                let i = a.matches[p]
+            for r in at.first..at.end {
+                let i = a.matches[r]
                 let current = now == .Some(i)
-                let fill = if a.selected == .Some(i) { raised() } else if current { surface() } else { bg() }
-                let st = v.style(ui.Style { bg: .Some(fill), hover_bg: .Some(raised()), pad: ui.Insets.xy(GAP / 2.0, 0.0) })
+                let selected = a.selected == .Some(i)
+                // Like Adwaita lists: the selection in the accent color, and a tint on hover.
+                let fill = if selected { p.accent.with_alpha(0.22) } else { ui.Color.clear() }
+                let st = v.style(ui.Style {
+                    bg: .Some(fill), hover_bg: .Some(if selected { p.accent.with_alpha(0.28) } else { p.tint(0.05) })
+                    radius: 6.0, pad: ui.Insets.xy(GAP / 2.0, 0.0)
+                })
                 v.row_ix(i, ui.Box { h: .Fixed { pt: menura.app.ROW_H }, gap: GAP, align: .Center, style: st }) { mut v =>
-                    row(a.tracks[i], current, a.phase, c, normal, strong, dim, mut v)
+                    song(a.tracks[i], current, a.phase, c, normal, strong, quiet, mut v)
                 }
                 v.on_input_masked(ui.InputMask.of(.Down)) { move ev => match ev.kind {
                     .Down { button, clicks } => if !(button is .Left) { .Pass }
@@ -104,30 +158,31 @@ fn rows(a: menura.app.App, c: Columns, w: f32, h: f32, mut v: ui.View<menura.app
             .Wheel { dy, .. } => .Send(.ScrollBy(dy))
             _ => .Pass
         } }
-        scrollbar(top, h, count.to_f32() * menura.app.ROW_H, mut v)
+        scrollbar(p, top, h, count.to_f32() * menura.app.ROW_H, mut v)
     }
 }
 
-fn row(
+fn song(
     t: menura.library.Track, current: bool, phase: menura.engine.Phase, c: Columns,
-    normal: ui.StyleId, strong: ui.StyleId, dim: ui.StyleId, mut v: ui.View<menura.app.Msg>,
+    normal: ui.StyleId, strong: ui.StyleId, quiet: ui.StyleId, mut v: ui.View<menura.app.Msg>,
 ) {
     let h = menura.app.ROW_H
     let number = if current { if phase is .Playing { "▶" } else { "•" } } else if t.track > 0 { "${t.track}" } else { "" }
-    cell(mut v, "n", number, NUMBER_W, h, dim, .End)
+    cell(mut v, "n", number, NUMBER_W, h, if current { strong } else { quiet }, .End)
     cell(mut v, "title", t.display_title(), c.title, h, if current { strong } else { normal })
-    cell(mut v, "artist", t.artist, c.artist, h, dim)
-    cell(mut v, "album", t.album, c.album, h, dim)
-    cell(mut v, "format", t.format_label(), FORMAT_W, h, dim)
-    cell(mut v, "time", menura.library.clock(t.duration_ms), TIME_W, h, dim, .End)
+    cell(mut v, "artist", t.artist, c.artist, h, quiet)
+    cell(mut v, "album", t.album, c.album, h, quiet)
+    cell(mut v, "format", t.format_label(), FORMAT_W, h, quiet)
+    cell(mut v, "time", menura.library.clock(t.duration_ms), TIME_W, h, quiet, .End)
 }
 
-fn scrollbar(top: f32, h: f32, total: f32, mut v: ui.View<menura.app.Msg>) {
+/// Thin scrollbar, like GTK's when not in use.
+fn scrollbar(p: Palette, top: f32, h: f32, total: f32, mut v: ui.View<menura.app.Msg>) {
     v.stack("bar", ui.Box { w: .Fixed { pt: BAR_W }, h: .Fixed { pt: h } }) { mut v =>
         if total > h {
-            let thumb = std.num.max(h * h / total, 28.0)
+            let thumb = std.num.max(h * h / total, 40.0)
             let y = (h - thumb) * top / (total - h)
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(3.0, y, 6.0, thumb), fill: rgb(0x52525b), radius: 3.0 })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(4.0, y + 2.0, 4.0, thumb - 4.0), fill: p.tint(0.3), radius: 2.0 })
         }
     }
     if total > h {
@@ -135,55 +190,47 @@ fn scrollbar(top: f32, h: f32, total: f32, mut v: ui.View<menura.app.Msg>) {
     }
 }
 
-fn empty(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
-    let title = type(mut v, 16.0, ink(), ui.FACE_MEDIUM)
-    let hint = type(mut v, 13.0, muted(), ui.FACE_REGULAR)
-    v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
-        if a.scanning { v.text("t", a.t(.ReadingLibrary), title) } else {
-            v.text("t", a.t(.NoSongs), title)
-            v.text("h", a.t(.AddFolderHint), hint)
-            button(mut v, "add", a.t(.OpenSettings), .ShowFolders)
-        }
-    }
-}
-
-fn folders(a: menura.app.App, w: f32, mut v: ui.View<menura.app.Msg>) {
-    let title = type(mut v, 16.0, ink(), ui.FACE_SEMIBOLD)
-    let heading = type(mut v, 13.0, ink(), ui.FACE_SEMIBOLD)
-    let body = type(mut v, 13.0, ink(), ui.FACE_REGULAR)
-    let hint = type(mut v, 12.0, muted(), ui.FACE_REGULAR)
-    let pad = v.style(ui.Style { pad: ui.Insets.all(20.0) })
-    v.scroll("folders", ui.Box { h: .Fill, gap: 12.0, style: pad }) { mut v =>
-        v.row("title", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-            v.text("t", a.t(.Settings), title)
-            button(mut v, "close", a.t(.BackToList), .ShowFolders)
-        }
-        language(a, heading, mut v)
-        v.text("folders", a.t(.MusicFolders), heading)
-        v.text("hint", a.t(.FoldersHint), hint)
-        for i in 0..a.settings.folders.len() {
-            let st = v.style(ui.Style { bg: .Some(surface()), radius: 6.0, pad: ui.Insets.xy(12.0, 0.0) })
-            v.row_at("folder", i, ui.Box { h: .Fixed { pt: 40.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween, style: st }) { mut v =>
-                cell(mut v, "path", a.settings.folders[i], std.num.max(w - 180.0, 60.0), 40.0, body)
-                button(mut v, "remove", a.t(.Remove), .RemoveFolder(i))
+/// The preferences: appearance, language and folders, in Adwaita groups.
+fn preferences(a: menura.app.App, p: Palette, mut v: ui.View<menura.app.Msg>) {
+    let label = body(mut v, p)
+    let mono = type(mut v, 13.0, p.fg, ui.FACE_REGULAR)
+    group(mut v, p, "look", a.t(.Appearance), "") { mut v =>
+        list_row(mut v, p, 0) { mut v =>
+            v.text("label", a.t(.Style), label)
+            v.space()
+            let styles: Vec<str> = [a.t(.StyleSystem), a.t(.StyleLight), a.t(.StyleDark)]
+            let choice: u64 = if a.settings.style == "light" { 1 } else if a.settings.style == "dark" { 2 } else { 0 }
+            ui.kit.segments(mut v, "pick", styles, choice, 300.0, p.theme) { i =>
+                .PickStyle(if i == 1 { "light" } else if i == 2 { "dark" } else { "" })
             }
         }
-        v.row("add", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            let st = v.style(ui.Style {
-                bg: .Some(surface()), border: .Some(line()), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(10.0, 6.0)
-                color: .Some(ink())
-            })
-            v.field("path", a.t(.FolderPath), a.draft, ui.FieldSpec { style: st }) { move s => .Draft(s) }
+        list_row(mut v, p, 1) { mut v =>
+            v.text("label", a.t(.Language), label)
+            v.space()
+            language(a, p, mut v)
+        }
+    }
+    group(mut v, p, "folders", a.t(.MusicFolders), a.t(.FoldersHint)) { mut v =>
+        for i in 0..a.settings.folders.len() {
+            list_row(mut v, p, i) { mut v =>
+                cell(mut v, "path", a.settings.folders[i], 400.0, 50.0, mono)
+                v.space()
+                button(mut v, p, "remove", a.t(.Remove), .RemoveFolder(i), .Destructive)
+            }
+        }
+        list_row(mut v, p, a.settings.folders.len()) { mut v =>
+            let field = v.style(ui.Style { bg: .Some(p.tint(0.1)), radius: 6.0, pad: ui.Insets.xy(10.0, 6.0), color: .Some(p.fg) })
+            v.field("path", a.t(.FolderPath), a.draft, ui.FieldSpec { style: field }) { move s => .Draft(s) }
             v.on_key(.Enter, ui.Mods {}, .AddDraft)
-            button(mut v, "ok", a.t(.Add), .AddDraft)
-            button(mut v, "browse", a.t(.Browse), .Browse)
+            button(mut v, p, "ok", a.t(.Add), .AddDraft)
+            button(mut v, p, "browse", a.t(.Browse), .Browse, .Suggested)
         }
     }
 }
 
 /// Automatic (the system one) and then each language with its own name, so everyone
 /// can find theirs even if the interface is in another one.
-fn language(a: menura.app.App, heading: ui.StyleId, mut v: ui.View<menura.app.Msg>) {
+fn language(a: menura.app.App, p: Palette, mut v: ui.View<menura.app.Msg>) {
     let labels: Vec<str> = [a.t(.LanguageAuto { name: a.system_lang.locale().name })]
     let choice: u64 = 0
     for i in 0..menura.i18n.LANGS.len() {
@@ -191,11 +238,8 @@ fn language(a: menura.app.App, heading: ui.StyleId, mut v: ui.View<menura.app.Ms
         labels.push(l.locale().name.clone())
         if l.locale().code == a.settings.language { choice = i + 1 }
     }
-    v.col("language", ui.Box { gap: 8.0 }) { mut v =>
-        v.text("t", a.t(.Language), heading)
-        let w = 140.0 * labels.len().to_f32()
-        ui.kit.segments(mut v, "pick", labels, choice, w, .Dark) { i =>
-            .PickLanguage(if i == 0 { "" } else { menura.i18n.LANGS[i - 1].locale().code })
-        }
+    let w = 110.0 * labels.len().to_f32()
+    ui.kit.segments(mut v, "lang", labels, choice, w, p.theme) { i =>
+        .PickLanguage(if i == 0 { "" } else { menura.i18n.LANGS[i - 1].locale().code })
     }
 }

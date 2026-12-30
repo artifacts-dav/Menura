@@ -88,7 +88,6 @@ pub enum Text {
     Reading { done: u64, total: u64 }
     DismissNotice
     Output
-    Settings
     Rescan
     SystemOutput
     DirectOutput { name: str }
@@ -113,18 +112,15 @@ pub enum Text {
     Duration
     Search
     SearchLabel
-    Clear
     NoMatches { query: str }
     SearchFields
     ClearSearch
     ReadingLibrary
     NoSongs
     AddFolderHint
-    OpenSettings
 
     // Settings
     MusicFolders
-    BackToList
     FoldersHint
     Remove
     FolderPath
@@ -208,6 +204,36 @@ pub enum Text {
     Next
     Volume
     Silence
+
+    // Window: menu, dialogs and preferences
+    MainMenu
+    Preferences
+    Shortcuts
+    About
+    Quit
+    Close
+    AddMusicTitle
+    AddMusicHint
+    AddFolder
+    Appearance
+    Style
+    StyleSystem
+    StyleLight
+    StyleDark
+    General
+    Playback
+    KeySpace
+    KeyPages
+    KeyEscape
+    KeyToggle
+    KeyPlaySelected
+    KeySeek
+    KeyMove
+    KeyMovePage
+    Version { v: str }
+    AboutSummary
+    Website
+    LicenseText
 }
 
 test "detects the system language from the POSIX variables" {

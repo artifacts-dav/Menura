@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright 2026 David Rdz-Reveles -->
+<component type="desktop-application">
+  <id>mx.artifacts.Menura</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>Menura</name>
+  <summary>Play music exactly as it was recorded</summary>
+  <summary xml:lang="es">Escucha tu música tal como se grabó</summary>
+
+  <description>
+    <p>
+      Menura is a music player for people who care about sound quality. It plays your local
+      library and shows, at every moment, whether the samples reach the sound card unchanged.
+    </p>
+    <p xml:lang="es">
+      Menura es un reproductor de música para quien cuida la calidad del sonido. Reproduce tu
+      biblioteca local y muestra en todo momento si las muestras llegan a la tarjeta de sonido sin cambios.
+    </p>
+    <ul>
+      <li>Plays WAV, FLAC and Ogg Vorbis files</li>
+      <li>Direct, exclusive output to the sound card at the file’s own sample rate</li>
+      <li>Tells you when the signal is bit-perfect, and why it isn’t when something changes it</li>
+      <li>Frequency spectrum, and details of the driver and the card</li>
+      <li>Fast search across title, artist, album, genre and year</li>
+    </ul>
+    <ul xml:lang="es">
+      <li>Reproduce ficheros WAV, FLAC y Ogg Vorbis</li>
+      <li>Salida directa y exclusiva a la tarjeta de sonido, a la frecuencia del propio fichero</li>
+      <li>Indica cuándo la señal es bit-perfect y, si algo la cambia, por qué</li>
+      <li>Espectro de frecuencias y detalles del driver y de la tarjeta</li>
+      <li>Búsqueda rápida por título, artista, álbum, género y año</li>
+    </ul>
+  </description>
+
+  <developer id="mx.artifacts">
+    <name>David Rdz-Reveles</name>
+  </developer>
+
+  <launchable type="desktop-id">mx.artifacts.Menura.desktop</launchable>
+  <provides>
+    <binary>menura</binary>
+  </provides>
+
+  <url type="homepage">https://menura.artifacts.mx</url>
+
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Player</category>
+  </categories>
+  <keywords>
+    <keyword>music</keyword>
+    <keyword>player</keyword>
+    <keyword>hifi</keyword>
+    <keyword>bit-perfect</keyword>
+    <keyword>flac</keyword>
+    <keyword xml:lang="es">música</keyword>
+    <keyword xml:lang="es">reproductor</keyword>
+  </keywords>
+
+  <!-- Listing colors in GNOME Software and Flathub, taken from the icon. -->
+  <branding>
+    <color type="primary" scheme_preference="light">#deddda</color>
+    <color type="primary" scheme_preference="dark">#63452c</color>
+  </branding>
+
+  <requires>
+    <display_length compare="ge">1000</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>Library, spectrum and signal status</caption>
+      <caption xml:lang="es">Biblioteca, espectro y estado de la señal</caption>
+      <image>https://menura.artifacts.mx/screenshots/main.png</image>
+    </screenshot>
+  </screenshots>
+
+  <content_rating type="oars-1.1"/>
+
+  <releases>
+    <release version="0.1.0" date="2026-12-29">
+      <description>
+        <p>First release.</p>
+        <p xml:lang="es">Primera versión.</p>
+      </description>
+    </release>
+  </releases>
+</component>

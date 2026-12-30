@@ -86,7 +86,7 @@ test "the list doesn't scroll past its content and follows the selection" {
         a.update(.ScrollBy(-50.0), engine, library)
         assert a.top == 0.0
         a.update(.ScrollTo(1.0), engine, library)
-        assert a.top == 30000.0 - a.list_h()
+        assert a.top == 1000.0 * ROW_H - a.list_h()
         a.update(.MoveSelection(1), engine, library)
         assert a.selected == .Some(0u64) && a.top == 0.0
         a.update(.MoveSelection(500), engine, library)
@@ -95,32 +95,98 @@ test "the list doesn't scroll past its content and follows the selection" {
     }
 }
 
-test "the signal explanation only opens while playing and closes on any other action" {
+test "the signal explanation only opens while playing and closes when playback stops" {
     provide { std.sys.Host } {
         let engine = std.sync.Channel.new<menura.engine.Command>(16)
         defer std.sync.Channel.release(move engine)
         let library = std.sync.Channel.new<menura.jobs.LibraryJob>(16)
         defer std.sync.Channel.release(move library)
         let a = sample(2)
-        a.update(.SignalInfo, engine, library)
-        assert !a.signal_open
+        a.update(.Open(.Signal), engine, library)
+        assert a.dialog == .None
         a.phase = .Playing
         a.source = .Some(menura.codec.Info { codec: .Flac, sample_rate: 44100, channels: 2, bits: 16, frames: 44100 })
-        a.update(.SignalInfo, engine, library)
-        assert a.signal_open
-        a.update(.Tick, engine, library)
-        assert a.signal_open
-        a.update(.SignalInfo, engine, library)
-        assert !a.signal_open
-        a.update(.SignalInfo, engine, library)
         a.update(.DeviceMenu, engine, library)
-        assert !a.signal_open && a.device_menu
-        a.update(.SignalInfo, engine, library)
-        assert a.signal_open && !a.device_menu
+        a.update(.Open(.Signal), engine, library)
+        assert a.dialog == .Signal && !a.device_menu
+        a.update(.Tick, engine, library)
+        assert a.dialog == .Signal
+        // With a dialog open, the arrows don't move the list behind it.
+        let before = a.selected
+        a.update(.MoveSelection(1), engine, library)
+        assert a.selected == before
+        a.update(.CloseDialog, engine, library)
+        assert a.dialog == .None
+        a.update(.Open(.Signal), engine, library)
         a.phase = .Stopped
         a.update(.Tick, engine, library)
-        assert !a.signal_open
+        assert a.dialog == .None
     }
+}
+
+test "the main menu closes on any other action and opens the dialogs" {
+    provide { std.sys.Host } {
+        let engine = std.sync.Channel.new<menura.engine.Command>(16)
+        defer std.sync.Channel.release(move engine)
+        let library = std.sync.Channel.new<menura.jobs.LibraryJob>(16)
+        defer std.sync.Channel.release(move library)
+        let a = sample(2)
+        a.update(.Menu, engine, library)
+        assert a.menu_open
+        a.update(.Tick, engine, library)
+        assert a.menu_open
+        a.update(.Open(.About), engine, library)
+        assert !a.menu_open && a.dialog == .About
+        a.update(.Open(.Preferences), engine, library)
+        assert a.dialog == .Preferences
+        a.update(.Menu, engine, library)
+        a.update(.Menu, engine, library)
+        assert !a.menu_open
+    }
+}
+
+test "the search bar opens, and closing it forgets the query" {
+    provide { std.sys.Host } {
+        let engine = std.sync.Channel.new<menura.engine.Command>(16)
+        defer std.sync.Channel.release(move engine)
+        let library = std.sync.Channel.new<menura.jobs.LibraryJob>(16)
+        defer std.sync.Channel.release(move library)
+        let a = sample(12)
+        assert !a.search_visible()
+        let full = a.list_h()
+        a.update(.ToggleSearch, engine, library)
+        assert a.search_visible() && a.list_h() == full - menura.view.SEARCH_H
+        a.update(.Search("1"), engine, library)
+        assert a.matches.len() == 3
+        a.update(.ToggleSearch, engine, library)
+        assert !a.search_visible() && a.query.is_empty() && a.matches.len() == 12
+    }
+}
+
+test "the chosen style overrides the desktop's" {
+    let a = sample(0)
+    assert !a.dark()
+    a.system_dark = true
+    assert a.dark()
+    a.settings.style = "light"
+    assert !a.dark()
+    a.settings.style = "dark"
+    a.system_dark = false
+    assert a.dark()
+}
+
+test "toasts go away on their own five seconds after appearing" {
+    let a = sample(0)
+    a.message = .Some(.FullPath)
+    a.age_message(10)
+    a.age_message(10 + TOAST_NS - 1)
+    assert a.message is .Some(_)
+    // A new toast starts counting again from the beginning.
+    a.message = .Some(.NoZenity)
+    a.age_message(10 + TOAST_NS)
+    assert a.message is .Some(_)
+    a.age_message(10 + TOAST_NS * 2)
+    assert a.message is .None
 }
 
 test "the search box filters the list, picks the first match, and the arrows only walk through what is visible" {
@@ -176,5 +242,22 @@ test "the language is the one in the settings or, failing that, the system one, 
         // A code that no longer exists in the settings falls back to the system one.
         a.settings.language = "xx"
         assert a.lang() == .Es
+    }
+}
+
+test "the appearance read at startup isn't lost until the helper queries the desktop" {
+    provide { std.sys.Host } {
+        let library = std.sync.Channel.new<menura.jobs.LibraryJob>(16)
+        defer std.sync.Channel.release(move library)
+        let results = std.sync.Mutex.new(menura.jobs.Results {})
+        defer { let _ = std.sync.Mutex.into_inner(move results) }
+        let a = sample(0)
+        a.system_dark = true
+        a.accent = .Some(0x1f9ede)
+        a.sync_results(results, library)
+        assert a.system_dark && a.accent == .Some(0x1f9ede)
+        results.with { mut r => r.appearance = .Some(menura.desktop.Appearance { dark: false }) }
+        a.sync_results(results, library)
+        assert !a.system_dark && a.accent == .None
     }
 }

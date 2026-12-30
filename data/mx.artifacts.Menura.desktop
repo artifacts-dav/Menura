@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Menura
+GenericName=Music Player
+GenericName[es]=Reproductor de música
+Comment=Play your music library and check that it reaches the sound card unchanged
+Comment[es]=Reproduce tu biblioteca de música y comprueba que llega a la tarjeta de sonido sin cambios
+Icon=mx.artifacts.Menura
+Exec=menura
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=music;audio;player;hifi;bit-perfect;alsa;flac;
+Keywords[es]=música;audio;reproductor;hifi;bit-perfect;alsa;flac;
+# The window identifies itself as "menura": the Wayland ID comes from the title and the X11 class from the executable.
+StartupWMClass=menura
+StartupNotify=true

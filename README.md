@@ -10,9 +10,15 @@ hands the samples to ALSA untouched, and shows what happens to the signal all th
 ./run.sh --build    # rebuilds first
 ```
 
-The first time, the settings screen opens: type the path of a folder or use "Browse…" (needs `zenity`).
-The language is chosen there too; with "Automatic" the system one is used (`LC_ALL`, `LC_MESSAGES` or `LANG`) and,
-if it isn't available, English.
+The first time, the window invites you to add a folder ("Add Folder…" needs `zenity`). Folders,
+language and style are in the main menu (☰) → Preferences. With the "Automatic" language, the system one
+is used (`LC_ALL`, `LC_MESSAGES` or `LANG`) and, if it isn't available, English. With the "System" style,
+the desktop's light or dark mode and accent color are followed; they are read from the freedesktop
+portal (`org.freedesktop.appearance`) with `gdbus`.
+
+The interface mimics a GNOME application built with libadwaita: header bar with a centered title,
+a magnifying glass that opens the search bar, main menu, sidebar, dialogs, toasts that go away on their
+own, and the Adwaita palette in light and dark. It doesn't use GTK, so the resemblance is visual only.
 
 | Key | Action |
 |---|---|
@@ -20,14 +26,22 @@ if it isn't available, English.
 | ← → | Skip 5 seconds |
 | ↑ ↓, Page Up, Page Down | Move the selection |
 | Enter or double click | Play the selection |
-| Esc | Close the notice, the signal window or the settings; in the search box, clear it |
+| Esc | Close the toast, the menu or the dialog; in the search box, clear and close it |
+| F10 | Main menu |
+| Ctrl+, | Preferences |
+| Ctrl+? | Keyboard shortcuts |
+| Ctrl+Q | Quit |
+
+On GNOME on Wayland the window opens through XWayland, because GNOME doesn't draw a title bar for
+windows that don't draw their own, and the graphics library doesn't do so yet. `MENURA_WAYLAND=1` forces
+Wayland.
 
 ### Outputs
 
 - **System**: goes through PipeWire or PulseAudio. It plays alongside other programs, but may resample.
 - **Direct**: opens the card exclusively at the file's sample rate. If another program is using it, you are told.
 
-The box in the right panel says whether playback is *bit-perfect* and, if not, why. The volume is
+The badge next to the output selector says whether playback is *bit-perfect*; clicking it explains why. The volume is
 digital: only at 100 % are the samples left intact.
 
 ### If you hear clicks
@@ -39,7 +53,7 @@ its driver (after updating the NVIDIA one you have to reboot).
 
 ### Saved data
 
-- `~/.config/menura/settings.json`: folders, output, volume, shuffle and repeat.
+- `~/.config/menura/settings.json`: folders, output, volume, shuffle, repeat, language and style.
 - `~/.local/share/menura/library.json`: songs and metadata. It can be deleted: it is rebuilt on the next scan.
 
 `XDG_CONFIG_HOME` and `XDG_DATA_HOME` are honored. It never writes to the music files.
@@ -55,6 +69,37 @@ tools/blood.sh build --dev -o bin/menura
 `tools/blood.sh` builds in a Docker container with the required headers. To build without Docker,
 install them on the system (Ubuntu 24.04 or derivatives) with `sudo sh tools/install-deps.sh`.
 
+### Desktop integration
+
+The application ID is `mx.artifacts.Menura`. The icon follows the
+[GNOME app icon guidelines](https://developer.gnome.org/hig/guidelines/app-icons.html): 128 px canvas,
+standard palette and a 16 px symbolic version.
+
+| File | Installed to |
+|---|---|
+| `data/mx.artifacts.Menura.desktop` | `$PREFIX/share/applications/` |
+| `data/mx.artifacts.Menura.metainfo.xml` | `$PREFIX/share/metainfo/` |
+| `data/icons/hicolor/scalable/apps/mx.artifacts.Menura.svg` | `$PREFIX/share/icons/hicolor/scalable/apps/` |
+| `data/icons/hicolor/symbolic/apps/mx.artifacts.Menura-symbolic.svg` | `$PREFIX/share/icons/hicolor/symbolic/apps/` |
+| `bin/menura` | `$PREFIX/bin/` |
+
+```sh
+PREFIX=/usr
+install -Dm755 bin/menura "$PREFIX/bin/menura"
+install -Dm644 -t "$PREFIX/share/applications" data/mx.artifacts.Menura.desktop
+install -Dm644 -t "$PREFIX/share/metainfo" data/mx.artifacts.Menura.metainfo.xml
+cp -r data/icons "$PREFIX/share/"
+gtk-update-icon-cache -f -t "$PREFIX/share/icons/hicolor"
+```
+
+To check them: `desktop-file-validate data/mx.artifacts.Menura.desktop` and
+`appstreamcli validate --no-net data/mx.artifacts.Menura.metainfo.xml`. Each new version is added
+to `<releases>` in the metainfo.
+
+The window identifies itself as `menura` (on Wayland by its title and on X11 by the executable), and the
+`.desktop` file declares it with `StartupWMClass` so GNOME associates it with its icon. The executable must
+be named `menura`.
+
 ### Layout
 
 | Folder | Contents |
@@ -64,8 +109,10 @@ install them on the system (Ubuntu 24.04 or derivatives) with `sudo sh tools/ins
 | `src/app` | Application state and the messages that change it |
 | `src/view` | Drawing; it changes nothing, it only sends messages |
 | `src/i18n` | Interface texts: one file per language |
+| `data` | Icon, desktop entry and metainfo |
 | `src/queue.blood` | Playback order |
 | `src/jobs.blood` | Background work |
+| `src/desktop.blood` | Desktop appearance (portal) and choosing X11 on GNOME |
 | `src/main.blood` | Startup: threads, channels and window |
 
 ### Adding a format
@@ -83,3 +130,10 @@ install them on the system (Ubuntu 24.04 or derivatives) with `sudo sh tools/ins
 
 New texts are added to `Text` in `text.blood`; the compiler then asks for the translation in every language.
 Views don't write sentences: they ask for `a.t(.SomeText)`.
+
+## License
+
+Menura is free software: you can redistribute it and/or modify it under the terms of the
+[GNU General Public License](COPYING) as published by the Free Software Foundation, either version 3 or,
+at your option, any later version (`GPL-3.0-or-later`). The metadata in
+`data/mx.artifacts.Menura.metainfo.xml` is in the public domain (`CC0-1.0`).

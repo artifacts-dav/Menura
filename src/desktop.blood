@@ -1,0 +1,93 @@
+/// What we need to know about the desktop: its appearance (light or dark, accent color), through the
+/// freedesktop portal, and whether the window should be opened through X11.
+namespace menura.desktop
+
+@derive(Copy, Eq, Show)
+pub struct Appearance {
+    pub dark: bool = false
+    /// Accent color as `0xRRGGBB`, if the desktop provides one.
+    pub accent: Option<u32> = .None
+}
+
+/// Asks the desktop portal. Without a portal (or on a desktop that doesn't implement it) it stays
+/// light and without an accent.
+pub fn appearance() -> Appearance needs { std.sys.Process } {
+    Appearance { dark: is_dark(portal("color-scheme")), accent: accent_of(portal("accent-color")) }
+}
+
+/// Reads a key of `org.freedesktop.appearance` with `gdbus`, which is available on any desktop
+/// with GLib and in GNOME's Flatpak runtimes.
+priv fn portal(key: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("gdbus")
+    for a in [
+        "call", "--session", "--timeout", "2", "--dest", "org.freedesktop.portal.Desktop",
+        "--object-path", "/org/freedesktop/portal/desktop",
+        "--method", "org.freedesktop.portal.Settings.ReadOne", "org.freedesktop.appearance", key.clone(),
+    ] { std.sys.arg(mut cmd, a) }
+    match try std.sys.Process.run_status(cmd) {
+        .Ok(out) => out.stdout.clone()
+        .Err(_) => ""
+    }
+}
+
+/// `color-scheme`: 1 is dark; 0 (no preference) and 2 are light.
+pub fn is_dark(reply: str) -> bool { reply.contains("uint32 1") }
+
+/// `accent-color`: three components from 0 to 1, like `(<(0.21, 0.52, 0.89)>,)`. Out of range
+/// means there is no accent.
+pub fn accent_of(reply: str) -> Option<u32> {
+    let start = (reply.find("<(") catch { NotFound => return .None }) + 2
+    let rest = reply[start..reply.len()]
+    let end = rest.find(")") catch { NotFound => return .None }
+    let inner = rest[0..end].clone()
+    let parts = inner.split(",")
+    if parts.len() != 3 { return .None }
+    let rgb: u32 = 0
+    for part in parts {
+        let x = std.num.parse_f64(part.trim()) catch { std.Malformed => return .None }
+        if x < 0.0 || x > 1.0 { return .None }
+        rgb = rgb * 256 + std.f64.round(x * 255.0).to_u32()
+    }
+    .Some(rgb)
+}
+
+/// libc, to remove a variable from the environment before opening the window.
+pub shareable extern service Libc {
+    fn unsetenv(name: std.ffi.CStr) -> i32 = "unsetenv"
+}
+
+/// GNOME doesn't draw a title bar for Wayland windows that don't draw one themselves, and the
+/// graphics library can't yet. Through X11 (XWayland, always present on GNOME) it does draw it,
+/// so there the window is opened through X11. `MENURA_WAYLAND=1` prevents it.
+pub fn wants_x11(session: str, desktop: str, display: str, force_wayland: str) -> bool {
+    if session != "wayland" || display.is_empty() || force_wayland == "1" { return false }
+    for name in desktop.split(":") {
+        if std.text.eq_ignore_ascii_case(name.trim(), "GNOME") { return true }
+    }
+    false
+}
+
+priv fn env(name: str) -> str needs { std.sys.Env } { std.sys.Env.var_non_empty(name) ?? "" }
+
+/// Applies `wants_x11` to the process environment.
+pub fn prefer_x11_on_gnome() needs { std.sys.Env, Libc } {
+    if !wants_x11(env("XDG_SESSION_TYPE"), env("XDG_CURRENT_DESKTOP"), env("DISPLAY"), env("MENURA_WAYLAND")) { return }
+    let _ = Libc.unsetenv(std.ffi.cstr_static("WAYLAND_DISPLAY"))
+}
+
+test "reads the appearance the portal replies with" {
+    assert is_dark("(<uint32 1>,)") && !is_dark("(<uint32 2>,)") && !is_dark("(<uint32 0>,)") && !is_dark("")
+    assert accent_of("(<(0.12156862745098039, 0.61960784313725492, 0.87058823529411766)>,)") == .Some(0x1f9ede)
+    assert accent_of("(<(0.2078, 0.5176, 0.8941)>,)") == .Some(0x3584e4)
+    assert accent_of("(<(-1.0, -1.0, -1.0)>,)") == .None
+    assert accent_of("") == .None && accent_of("Error: no such key") == .None
+}
+
+test "only GNOME on Wayland opens through X11, and not if Wayland is requested" {
+    assert wants_x11("wayland", "GNOME", ":0", "")
+    assert wants_x11("wayland", "ubuntu:GNOME", ":0", "")
+    assert !wants_x11("wayland", "KDE", ":0", "")
+    assert !wants_x11("x11", "GNOME", ":0", "")
+    assert !wants_x11("wayland", "GNOME", "", "")
+    assert !wants_x11("wayland", "GNOME", ":0", "1")
+}

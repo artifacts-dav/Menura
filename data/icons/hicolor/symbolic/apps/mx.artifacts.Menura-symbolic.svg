@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Menura, symbolic: the same lyre seen from the front, 2 px strokes aligned to the 16 px grid. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <g fill="#2e3436">
+    <rect x="3" y="13" width="10" height="2" rx="1"/>
+    <rect x="3" y="4" width="10" height="2" rx="1"/>
+    <rect x="5" y="9" width="2" height="4"/>
+    <rect x="9" y="7" width="2" height="6"/>
+  </g>
+  <g fill="none" stroke="#2e3436" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 5,14 C 2,12 2,8 3,5 C 3.4,3.6 2.8,2.4 2,1.5"/>
+    <path d="M 11,14 C 14,12 14,8 13,5 C 12.6,3.6 13.2,2.4 14,1.5"/>
+  </g>
+</svg>

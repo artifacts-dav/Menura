@@ -17,6 +17,8 @@ pub enum Msg {
     ScrollTo(f32)
     /// Search box text.
     Search(str)
+    /// Opens or closes the search bar. When it opens, the window loop gives it focus.
+    ToggleSearch
 
     // Transport
     Toggle
@@ -30,8 +32,18 @@ pub enum Msg {
     Shuffle
     Repeat
 
-    // Folders and output
-    ShowFolders
+    // Dialogs and menu
+    Open(Dialog)
+    CloseDialog
+    /// Opens or closes the main menu.
+    Menu
+    CloseMenu
+    /// Opens a web address with the system application.
+    OpenUrl(str)
+    /// Quits the application. The window loop handles it.
+    Quit
+
+    // Folders, output and preferences
     Draft(str)
     AddDraft
     Browse
@@ -41,16 +53,23 @@ pub enum Msg {
     PickDevice(u64)
     /// Code of the chosen language; empty to use the system one.
     PickLanguage(str)
-    /// Opens or closes the explanation of the signal status, next to the output selector.
-    SignalInfo
+    /// Chosen style: `light`, `dark` or empty to follow the system.
+    PickStyle(str)
 
     /// Mouse position over the spectrum, from 0 to 1; `.None` when it leaves.
     Probe(Option<f32>)
     Dismiss
 }
 
+/// The dialog windows; only one can be open at a time.
+@derive(Copy, Eq, Show)
+pub enum Dialog { None, Signal, Preferences, Shortcuts, About }
+
+/// How long a toast stays on screen.
+pub const TOAST_NS: u64 = 5_000_000_000
+
 /// Height of a list row.
-pub const ROW_H: f32 = 30.0
+pub const ROW_H: f32 = 36.0
 
 /// Image uploaded to the window.
 @derive(Copy)
@@ -83,14 +102,21 @@ pub struct App {
 
     pub devices: Vec<menura.kernel.Device> = []
     pub device_menu: bool = false
-    pub signal_open: bool = false
-    pub folders_open: bool = false
+    pub menu_open: bool = false
+    pub search_open: bool = false
+    pub dialog: Dialog = .None
     pub draft: str = ""
     pub scanning: bool = false
     pub done: u64 = 0
     pub total: u64 = 0
-    /// Notice in the top bar.
+    /// Toast shown at the bottom for a few seconds.
     pub message: Option<menura.i18n.Text> = .None
+    /// Since when the current toast has been visible.
+    priv message_since: u64 = 0
+    priv message_seen: Option<menura.i18n.Text> = .None
+    /// What the desktop says: dark mode and accent color.
+    pub system_dark: bool = false
+    pub accent: Option<u32> = .None
     /// System language, for when the settings don't set one.
     pub system_lang: menura.i18n.Lang = menura.i18n.FALLBACK
 
@@ -113,7 +139,6 @@ pub fn App.new(settings: menura.store.Settings, paths: menura.store.Paths, track
     queue.reset(tracks.len(), .None)
     let a = App {
         queue
-        folders_open: settings.folders.is_empty()
         settings: settings.clone()
         paths: paths.clone()
         tracks: tracks.clone()
@@ -167,6 +192,14 @@ pub fn App.t(a: App, t: menura.i18n.Text) -> str { a.lang().tr(t) }
 /// A frequency in kHz, without unit, with the language's decimal separator.
 pub fn App.khz(a: App, rate: u32) -> str { a.lang().num(menura.library.khz(rate)) }
 
+/// Dark or light: whatever the preferences say or, failing that, whatever the desktop says.
+pub fn App.dark(a: App) -> bool {
+    if a.settings.style == "dark" { true } else if a.settings.style == "light" { false } else { a.system_dark }
+}
+
+/// The search bar is shown if it has been opened or if there is still a query.
+pub fn App.search_visible(a: App) -> bool { a.search_open || !a.query.is_empty() }
+
 /// What happens to the signal on its way to the card. Only known while something is playing.
 pub fn App.verdict(a: App) -> Option<menura.chain.Verdict> {
     if a.phase is .Stopped { return .None }
@@ -175,7 +208,10 @@ pub fn App.verdict(a: App) -> Option<menura.chain.Verdict> {
 }
 
 /// Height of the list area, given the window's.
-pub fn App.list_h(a: App) -> f32 { std.num.max(a.window_h - menura.view.CHROME_H, ROW_H) }
+pub fn App.list_h(a: App) -> f32 {
+    let search = if a.search_visible() { menura.view.SEARCH_H } else { 0.0 }
+    std.num.max(a.window_h - menura.view.CHROME_H - search, ROW_H)
+}
 
 pub fn App.max_top(a: App) -> f32 { std.num.max(a.matches.len().to_f32() * ROW_H - a.list_h(), 0.0) }
 
@@ -195,13 +231,15 @@ pub fn App.update(
     engine: std.sync.Channel<menura.engine.Command>,
     library: std.sync.Channel<menura.jobs.LibraryJob>,
 ) needs { std.sys.Clock } {
-    // Any other user action closes the output menu.
+    // Any other user action closes the menus.
     if !(msg is .Tick | .Resized { .. } | .Probe(_) | .DeviceMenu | .PickDevice(_)) { a.device_menu = false }
-    // And the signal explanation, likewise.
-    if !(msg is .Tick | .Resized { .. } | .Probe(_) | .SignalInfo) { a.signal_open = false }
+    if !(msg is .Tick | .Resized { .. } | .Probe(_) | .Menu) { a.menu_open = false }
     match move msg {
-        // Nothing playing means no signal to explain.
-        .Tick => if a.phase is .Stopped { a.signal_open = false }
+        .Tick => {
+            // Nothing playing means no signal to explain.
+            if a.dialog == .Signal && a.verdict().is_none() { a.dialog = .None }
+            a.age_message(std.sys.Clock.now())
+        }
         .Resized { h } => {
             a.window_h = h
             a.scroll(a.top)
@@ -212,7 +250,7 @@ pub fn App.update(
         .PlaySelected => if a.selected is .Some(i) { a.start(i, engine) }
         .MoveSelection(by) => {
             let n = a.matches.len()
-            if n == 0 || a.folders_open { return }
+            if n == 0 || a.dialog != .None { return }
             // It moves through the visible rows, not through the whole library.
             let at: Option<u64> = if a.selected is .Some(i) { a.row_of(i) } else { .None }
             let from = if at is .Some(p) { p.to_i64() + by } else { 0 }
@@ -228,6 +266,14 @@ pub fn App.update(
             if !seen { a.selected = a.matches.get_cloned(0) }
             a.scroll(a.top)
             if a.selected is .Some(i) { a.reveal(i) }
+        }
+        .ToggleSearch => {
+            // Closing it also clears the query, like GNOME's search bars.
+            if a.search_visible() {
+                a.search_open = false
+                if !a.query.is_empty() { a.update(.Search(""), engine, library) }
+            } else { a.search_open = true }
+            a.scroll(a.top)
         }
         .ScrollBy(dy) => a.scroll(a.top + dy)
         .ScrollTo(ratio) => a.scroll(ratio * a.max_top())
@@ -275,7 +321,15 @@ pub fn App.update(
             a.touch()
         }
 
-        .ShowFolders => a.folders_open = !a.folders_open
+        .Open(d) => {
+            a.dialog = if d == .Signal && a.verdict().is_none() { .None } else { d }
+            a.device_menu = false
+        }
+        .CloseDialog => a.dialog = .None
+        .Menu => a.menu_open = !a.menu_open
+        .CloseMenu => a.menu_open = false
+        .OpenUrl(url) => { let _ = library.send(.Open { url }) }
+        .Quit => {}
         .Draft(text) => a.draft = text
         .AddDraft => {
             let text = std.mem.take(mut a.draft)
@@ -300,13 +354,27 @@ pub fn App.update(
                 }
             }
         }
-        .SignalInfo => a.signal_open = !a.signal_open && a.verdict().is_some()
         .Probe(x) => a.probe = x
         .PickLanguage(code) => if code != a.settings.language {
             a.settings.language = code
             a.touch()
         }
+        .PickStyle(style) => if style != a.settings.style {
+            a.settings.style = style
+            a.touch()
+        }
         .Dismiss => a.message = .None
+    }
+}
+
+/// Removes the toast once it has been visible for `TOAST_NS`. A new toast starts counting from zero.
+fn App.age_message(mut a: App, now: u64) {
+    if a.message != a.message_seen {
+        a.message_seen = a.message.clone()
+        a.message_since = now
+    } else if a.message.is_some() && now >= a.message_since + TOAST_NS {
+        a.message = .None
+        a.message_seen = .None
     }
 }
 
@@ -409,7 +477,7 @@ priv fn App.sync_engine(
     if ended { a.advance(true, engine) }
 }
 
-priv fn App.sync_results(
+fn App.sync_results(
     mut a: App, results: std.sync.Mutex<menura.jobs.Results>, library: std.sync.Channel<menura.jobs.LibraryJob>,
 ) needs { std.sys.Clock } {
     let scan: Option<menura.library.Scan> = .None
@@ -419,6 +487,10 @@ priv fn App.sync_results(
         a.done = r.done
         a.total = r.total
         a.hardware = menura.kernel.behind(r.hardware, if a.phase is .Stopped { -1 } else { a.device.card }, a.device.device)
+        if r.appearance is .Some(look) {
+            a.system_dark = look.dark
+            a.accent = look.accent
+        }
         if r.devices != a.devices { a.devices = r.devices.clone() }
         scan = std.mem.take(mut r.scan)
         picked = std.mem.take(mut r.picked)

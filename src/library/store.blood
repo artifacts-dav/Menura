@@ -18,6 +18,8 @@ pub struct Settings {
     pub repeat: Repeat = .Off
     /// Interface language code; empty to use the system one.
     pub language: str = ""
+    /// `light` or `dark`; empty to follow the desktop.
+    pub style: str = ""
 }
 
 /// Changes when `Track` stops being compatible; everything is then rescanned.

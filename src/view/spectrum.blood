@@ -5,15 +5,16 @@ const AXIS_H: f32 = 18.0
 const INFO_H: f32 = 30.0
 const SIDE: f32 = 14.0
 
-fn spectrum(a: menura.app.App, w: f32, mut v: ui.View<menura.app.Msg>) {
-    let st = v.style(ui.Style { bg: .Some(surface()), pad: ui.Insets.xy(SIDE, 0.0) })
+fn spectrum(a: menura.app.App, p: Palette, w: f32, mut v: ui.View<menura.app.Msg>) {
+    let st = v.style(ui.Style { bg: .Some(p.window), pad: ui.Insets.xy(SIDE, 0.0) })
     let plot = ui.Size { w: std.num.max(w - SIDE * 2.0 - AXIS_W, 100.0), h: SPECTRUM_H - INFO_H - AXIS_H }
     let rate = if a.source is .Some(s) { s.sample_rate } else { 48000 }
-    v.col("spectrum", ui.Box { h: .Fixed { pt: SPECTRUM_H }, style: st }) { mut v =>
-        readout(a, rate, mut v)
+    v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(p.line) }) })
+    v.col("spectrum", ui.Box { h: .Fixed { pt: SPECTRUM_H - 1.0 }, style: st }) { mut v =>
+        readout(a, p, rate, mut v)
         v.row("chart", ui.Box { h: .Fixed { pt: plot.h } }) { mut v =>
-            level_axis(plot.h, mut v)
-            v.canvas("plot", plot) { mut c, _ => paint(a, rate, plot, mut c) }
+            level_axis(p, plot.h, mut v)
+            v.canvas("plot", plot) { mut c, _ => paint(a, p, rate, plot, mut c) }
             v.describe_image(a.t(.SpectrumLabel))
             v.on_input_masked(ui.InputMask.of(.Move).with(.Leave)) { move ev => match ev.kind {
                 .Move => .Send(.Probe(.Some(std.num.clamp(ev.x / std.num.max(ev.rect.w, 1.0), 0.0, 1.0))))
@@ -21,14 +22,14 @@ fn spectrum(a: menura.app.App, w: f32, mut v: ui.View<menura.app.Msg>) {
                 _ => .Pass
             } }
         }
-        frequency_axis(rate, plot.w, mut v)
+        frequency_axis(p, rate, plot.w, mut v)
     }
 }
 
 /// Playback rates on the left, and the spectrum reading on the right.
-fn readout(a: menura.app.App, rate: u32, mut v: ui.View<menura.app.Msg>) {
-    let strong = type(mut v, 14.0, ink(), ui.FACE_SEMIBOLD)
-    let dim = type(mut v, 12.0, muted(), ui.FACE_REGULAR)
+fn readout(a: menura.app.App, p: Palette, rate: u32, mut v: ui.View<menura.app.Msg>) {
+    let strong = heading(mut v, p)
+    let dim = type(mut v, 12.0, p.dim, ui.FACE_REGULAR)
     v.row("info", ui.Box { h: .Fixed { pt: INFO_H }, align: .Center, justify: .SpaceBetween }) { mut v =>
         v.row("rate", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
             if a.phase is .Stopped { v.text("off", a.t(.Spectrum), dim) } else {
@@ -69,8 +70,8 @@ fn level_y(db: f32, h: f32) -> f32 { h * std.num.clamp(db / menura.spectrum.FLOO
 const LEVELS: [i64; 4] = [0, -24, -48, -72]
 const MARKS: [u32; 10] = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]
 
-fn paint(a: menura.app.App, rate: u32, size: ui.Size, mut c: ui.canvas.Ctx) {
-    let grid = ui.canvas.StrokeStyle { width: 1.0, ink: raised() }
+fn paint(a: menura.app.App, p: Palette, rate: u32, size: ui.Size, mut c: ui.canvas.Ctx) {
+    let grid = ui.canvas.StrokeStyle { width: 1.0, ink: p.tint(0.08) }
     for db in LEVELS {
         let y = std.num.max(level_y(db.to_f32(), size.h), 0.5)
         c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(size.w, y), grid)
@@ -78,10 +79,10 @@ fn paint(a: menura.app.App, rate: u32, size: ui.Size, mut c: ui.canvas.Ctx) {
     let step = size.w / menura.spectrum.BANDS.to_f32()
     if a.probe is .Some(x) {
         let at = (band_at(x).to_f32() + 0.5) * step
-        c.line(ui.canvas.Pt.new(at, 0.0), ui.canvas.Pt.new(at, size.h), ui.canvas.StrokeStyle { width: step, ink: raised() })
+        c.line(ui.canvas.Pt.new(at, 0.0), ui.canvas.Pt.new(at, size.h), ui.canvas.StrokeStyle { width: step, ink: p.tint(0.08) })
     }
-    let fill = ui.canvas.StrokeStyle { width: std.num.max(step - 2.0, 1.0), ink: blue() }
-    let peak = ui.canvas.StrokeStyle { width: 1.5, ink: muted() }
+    let fill = ui.canvas.StrokeStyle { width: std.num.max(step - 2.0, 1.0), ink: p.accent }
+    let peak = ui.canvas.StrokeStyle { width: 1.5, ink: p.dim }
     for b in 0..menura.spectrum.BANDS {
         let x = (b.to_f32() + 0.5) * step
         let level = a.analyzer.levels[b]
@@ -97,8 +98,8 @@ fn paint(a: menura.app.App, rate: u32, size: ui.Size, mut c: ui.canvas.Ctx) {
     }
 }
 
-fn level_axis(h: f32, mut v: ui.View<menura.app.Msg>) {
-    let t = type(mut v, 10.0, muted(), ui.FACE_REGULAR)
+fn level_axis(p: Palette, h: f32, mut v: ui.View<menura.app.Msg>) {
+    let t = type(mut v, 10.0, p.dim, ui.FACE_REGULAR)
     v.col("levels", ui.Box { w: .Fixed { pt: AXIS_W }, h: .Fixed { pt: h } }) { mut v =>
         for i in 0..LEVELS.len() {
             // Each mark takes a quarter of the height, because the range is 96 dB.
@@ -107,8 +108,8 @@ fn level_axis(h: f32, mut v: ui.View<menura.app.Msg>) {
     }
 }
 
-fn frequency_axis(rate: u32, w: f32, mut v: ui.View<menura.app.Msg>) {
-    let t = type(mut v, 10.0, muted(), ui.FACE_REGULAR)
+fn frequency_axis(p: Palette, rate: u32, w: f32, mut v: ui.View<menura.app.Msg>) {
+    let t = type(mut v, 10.0, p.dim, ui.FACE_REGULAR)
     v.row("hz", ui.Box { h: .Fixed { pt: AXIS_H }, align: .Center }) { mut v =>
         v.spacer("pad", .Fixed { pt: AXIS_W }, .Fixed { pt: 1.0 })
         let used: f32 = 0.0
