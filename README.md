@@ -3,7 +3,22 @@
 Hi-fi music player for Linux, written in [Blood](https://github.com/anomalyco/blood). It reads WAV, FLAC and Ogg Vorbis,
 hands the samples to ALSA untouched, and shows what happens to the signal all the way to the card.
 
+## Installation
+
+The [releases](https://github.com/artifacts-oss/Menura/releases) have packages for x86-64:
+
+| Package | For | Install or run |
+|---|---|---|
+| `.deb` | Debian 12, Ubuntu 22.04 and newer | `sudo apt install ./menura_*_amd64.deb` |
+| `.rpm` | Fedora 40 and newer | `sudo dnf install ./menura-*.x86_64.rpm` |
+| `.AppImage` | Other distributions with glibc 2.35 or newer | `chmod +x Menura-*.AppImage && ./Menura-*.AppImage` |
+
+Drawing the window needs a Vulkan driver: the graphics card's or, more slowly, Mesa's software one. `SHA256SUMS` has the
+checksums of the packages.
+
 ## Usage
+
+From the source code:
 
 ```sh
 ./run.sh            # builds if needed and opens the player
@@ -66,8 +81,9 @@ tools/blood.sh check    # types
 tools/blood.sh build --dev -o bin/menura
 ```
 
-`tools/blood.sh` builds in a Docker container with the required headers. To build without Docker,
-install them on the system (Ubuntu 24.04 or derivatives) with `sudo sh tools/install-deps.sh`.
+`tools/install-blood.sh` installs the compiler version the project uses in `~/.blood`. `tools/blood.sh` builds
+in a Docker container (Debian 12) with the required headers. To build without Docker, install them on the system
+(Debian 12, Ubuntu 22.04 or newer) with `sudo sh tools/install-deps.sh`.
 
 ### Desktop integration
 
@@ -82,23 +98,44 @@ standard palette and a 16 px symbolic version.
 | `data/icons/hicolor/scalable/apps/mx.artifacts.Menura.svg` | `$PREFIX/share/icons/hicolor/scalable/apps/` |
 | `data/icons/hicolor/symbolic/apps/mx.artifacts.Menura-symbolic.svg` | `$PREFIX/share/icons/hicolor/symbolic/apps/` |
 | `bin/menura` | `$PREFIX/bin/` |
+| `libwgpu_native.so` | `$PREFIX/lib/menura/` |
+| `COPYING`, `data/THIRD-PARTY-NOTICES` | `$PREFIX/share/licenses/menura/` |
+
+After building, `tools/install.sh` installs everything (it needs `patchelf`):
 
 ```sh
-PREFIX=/usr
-install -Dm755 bin/menura "$PREFIX/bin/menura"
-install -Dm644 -t "$PREFIX/share/applications" data/mx.artifacts.Menura.desktop
-install -Dm644 -t "$PREFIX/share/metainfo" data/mx.artifacts.Menura.metainfo.xml
-cp -r data/icons "$PREFIX/share/"
-gtk-update-icon-cache -f -t "$PREFIX/share/icons/hicolor"
+tools/blood.sh build -o bin/menura
+sudo tools/install.sh                     # in /usr
+sudo PREFIX=/usr/local tools/install.sh   # somewhere else
 ```
 
-To check them: `desktop-file-validate data/mx.artifacts.Menura.desktop` and
-`appstreamcli validate --no-net data/mx.artifacts.Menura.metainfo.xml`. Each new version is added
-to `<releases>` in the metainfo.
+With `DESTDIR` it installs into a staging tree, which is how the packages are made.
+
+To check the desktop entry and the metainfo: `desktop-file-validate data/mx.artifacts.Menura.desktop` and
+`appstreamcli validate --no-net data/mx.artifacts.Menura.metainfo.xml`.
 
 The window identifies itself as `menura` (on Wayland by its title and on X11 by the executable), and the
 `.desktop` file declares it with `StartupWMClass` so GNOME associates it with its icon. The executable must
 be named `menura`.
+
+### Packages
+
+```sh
+tools/package.sh    # leaves the .deb, the .rpm and the AppImage in dist/
+docker run --rm -v "$PWD:/menura:ro" debian:12 sh /menura/tools/test-packages.sh
+```
+
+`tools/package.sh` always builds in the container, for any x86-64 processor and for glibc 2.35 (Ubuntu 22.04), and fails
+if something needs a newer one. The dependencies of the `.deb` and the `.rpm` are in `nfpm.yaml`: when the program
+links a new library, add it there. The AppImage bundles by itself what isn't in the
+[official excludelist](https://github.com/AppImage/pkg2appimage/blob/master/excludelist).
+
+To publish a version:
+
+1. Set it in `package.blood` and add its `<release>`, with the notes, at the top of `<releases>` in the metainfo.
+   `tools/check-version.sh` checks that they match.
+2. Push the `v` tag, such as `v0.1.0`. GitHub Actions builds and tests the packages, and publishes them in a release
+   with those notes.
 
 ### Layout
 
