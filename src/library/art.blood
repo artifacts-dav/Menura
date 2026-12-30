@@ -1,0 +1,83 @@
+/// Covers: the one embedded in the file or, if there is none, the image in its folder.
+namespace menura.art
+
+/// RGBA image ready to show.
+pub struct Cover { pub w: u32, pub h: u32, pub rgba: Vec<u8>, pub origin: Origin }
+
+/// Where the cover comes from.
+@derive(Eq, Show)
+pub enum Origin {
+    Embedded
+    /// An image in the folder, with its name.
+    File { name: str }
+}
+
+/// Maximum side in pixels: twice the on-screen size, for high-density displays.
+priv const MAX_SIDE: u32 = 576
+priv const MAX_PIXELS: u64 = 64_000_000
+
+/// Usual names, in order of preference.
+priv const NAMES: [str; 4] = ["cover", "folder", "front", "album"]
+
+pub fn load(path: str) -> Option<Cover> needs { std.sys.Fs } {
+    if embedded(path) is .Some(raw) {
+        if decode(raw, .Embedded) is .Some(c) { return .Some(move c) }
+    }
+    let dir = std.path.parent(path) ?? "."
+    let .Some(name) = folder_image(std.sys.Fs.list(dir) ?? []) else { return .None }
+    let raw = std.sys.Fs.read(std.path.join(dir, name)) ?? []
+    decode(raw, .File { name: name.clone() })
+}
+
+priv fn embedded(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let .Some(codec) = menura.codec.Codec.of_path(path) else { return .None }
+    let opened = try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))
+    let .Ok(map) = move opened else { return .None }
+    let tags = menura.tags.read(codec, map.view_of(), true)
+    menura.codec.close_map(move map)
+    if tags.cover.is_empty() { .None } else { .Some(std.mem.take(mut tags.cover)) }
+}
+
+priv fn folder_image(entries: [std.sys.DirEntry]) -> Option<str> {
+    for want in NAMES {
+        for e in entries {
+            let name = std.text.lower(e.name)
+            if name == "$want.jpg" || name == "$want.jpeg" || name == "$want.png" { return .Some(e.name.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn decode(raw: [u8], origin: Origin) -> Option<Cover> {
+    let decoded = try image.decode(raw, image.Caps { max_pixels: MAX_PIXELS })
+    let .Ok(full) = move decoded else { return .None }
+    let side = std.num.max(full.w, full.h)
+    if side <= MAX_SIDE {
+        return .Some(Cover { w: full.w, h: full.h, rgba: std.mem.take(mut full.pixels), origin: origin.clone() })
+    }
+    let w = std.num.max(full.w * MAX_SIDE / side, 1)
+    let h = std.num.max(full.h * MAX_SIDE / side, 1)
+    let resized = try image.resize(full, w, h)
+    let .Ok(small) = move resized else { return .None }
+    .Some(Cover { w, h, rgba: std.mem.take(mut small.pixels), origin: origin.clone() })
+}
+
+test "picks the folder image by preference and case-insensitively" {
+    let f = std.sys.FileKind.File
+    let list: Vec<std.sys.DirEntry> = [
+        std.sys.DirEntry { name: "back.jpg", kind: f },
+        std.sys.DirEntry { name: "Folder.PNG", kind: f },
+        std.sys.DirEntry { name: "Cover.jpg", kind: f },
+    ]
+    assert folder_image(list) == .Some("Cover.jpg")
+    assert folder_image(list.view_of()[0..2]) == .Some("Folder.PNG")
+    assert folder_image(list.view_of()[0..1]) == .None
+}
+
+test "loads the embedded cover of a real file" {
+    provide { std.sys.Host } {
+        let .Some(c) = load("testdata/cover.ogg") else { fail std.NotFound {} }
+        assert c.w == 320 && c.h == 320 && c.rgba.len() == 320 * 320 * 4 && c.origin == .Embedded
+        assert load("testdata/sine.ogg") is .None
+    }
+}

@@ -1,0 +1,151 @@
+/// Audio decoders.
+///
+/// A codec is a reader over the file's bytes (memory-mapped) that delivers blocks of
+/// interleaved, left-aligned `i32` samples: a 16-bit file takes up the 16 high
+/// bits. That way no PCM format loses a single bit on its way to the card.
+///
+/// To add a format: a `Codec`, its extension in `Codec.of_path`, and a reader with
+/// `open`/`read`/`seek` hooked into `Decoder`. The rest of the program doesn't change.
+namespace menura.codec
+
+/// The file can't be played; `detail` is a message for the user.
+@derive(Eq, Show)
+pub struct Error { pub detail: str }
+
+@derive(Copy, Eq, Show)
+pub enum Codec { Wav, Flac, Vorbis }
+
+/// The codec matching the extension of `path`, if recognized.
+pub fn Codec.of_path(path: str) -> Option<Codec> {
+    if has_extension(path, "wav") || has_extension(path, "wave") { return .Some(.Wav) }
+    if has_extension(path, "flac") { return .Some(.Flac) }
+    if has_extension(path, "ogg") || has_extension(path, "oga") { return .Some(.Vorbis) }
+    .None
+}
+
+priv fn has_extension(path: str, ext: str) -> bool {
+    let .Some(have) = std.path.extension_view(path) else { return false }
+    let b = std.bytes.of_str(have)
+    std.bytes.eq_ignore_ascii_case(b, 0, b.len(), ext)
+}
+
+pub fn Codec.name(c: Codec) -> str {
+    match c {
+        .Wav => "WAV"
+        .Flac => "FLAC"
+        .Vorbis => "Ogg Vorbis"
+    }
+}
+
+/// Whether the format keeps the original samples.
+pub fn Codec.lossless(c: Codec) -> bool { !(c is .Vorbis) }
+
+/// Format of the decoded audio.
+@derive(Copy, Eq, Show)
+pub struct Info {
+    pub codec: Codec
+    pub sample_rate: u32
+    pub channels: u32
+    /// Bits per sample of the original; 0 for lossy formats, which have no depth of their own.
+    pub bits: u32
+    /// Floating-point samples in the file.
+    pub float: bool = false
+    /// Duration in samples per channel.
+    pub frames: u64
+}
+
+pub fn Info.duration_ms(i: Info) -> u64 {
+    if i.sample_rate == 0 { 0 } else { i.frames * 1000 / i.sample_rate.to_u64() }
+}
+
+/// An open file. `data` is always the same map it was opened with.
+pub enum Decoder {
+    Wav(WavReader)
+    Flac(FlacReader)
+    Vorbis(VorbisReader)
+    /// Already closed, or unusable after an error.
+    Closed
+}
+
+pub fn Decoder.open(codec: Codec, path: str, data: [u8]) -> Decoder needs { VorbisFile, std.Unsafe } fails { Error } {
+    match codec {
+        .Wav => Decoder.Wav(WavReader.open(data)?)
+        .Flac => Decoder.Flac(FlacReader.open(data)?)
+        .Vorbis => Decoder.Vorbis(VorbisReader.open(path)?)
+    }
+}
+
+pub fn Decoder.info(d: Decoder) -> Info {
+    match d {
+        .Wav(r) => r.info
+        .Flac(r) => r.info
+        .Vorbis(r) => r.info
+        .Closed => Info { codec: .Wav, sample_rate: 0, channels: 0, bits: 0, frames: 0 }
+    }
+}
+
+// A `match` can't modify what it inspects: each operation takes the reader out, uses it and puts it back.
+
+/// Replaces `out` with the next block and returns its samples per channel; 0 is the end.
+pub fn Decoder.read(mut d: Decoder, data: [u8], mut out: Vec<i32>) -> u64 needs { VorbisFile, std.Unsafe } fails { Error } {
+    let cur = std.mem.replace(mut d, .Closed)
+    match move cur {
+        .Wav(r) => {
+            let n = r.read(data, mut out)
+            d = .Wav(move r)
+            n
+        }
+        .Flac(r) => {
+            let n = r.read(data, mut out)
+            d = .Flac(move r)
+            n
+        }
+        .Vorbis(r) => {
+            let n = try r.read(mut out)
+            d = .Vorbis(move r)
+            n?
+        }
+        .Closed => {
+            out.clear()
+            0
+        }
+    }
+}
+
+/// Positions the reader so the next `read` starts at `frame`.
+pub fn Decoder.seek(mut d: Decoder, data: [u8], frame: u64) needs { VorbisFile } fails { Error } {
+    let cur = std.mem.replace(mut d, .Closed)
+    match move cur {
+        .Wav(r) => {
+            r.seek(frame)
+            d = .Wav(move r)
+        }
+        .Flac(r) => {
+            r.seek(data, frame)
+            d = .Flac(move r)
+        }
+        .Vorbis(r) => {
+            let done = try r.seek(frame)
+            d = .Vorbis(move r)
+            done?
+        }
+        .Closed => {}
+    }
+}
+
+/// Frees whatever the reader holds outside Blood. Can be called more than once.
+pub fn Decoder.close(mut d: Decoder) needs { VorbisFile } {
+    let cur = std.mem.replace(mut d, .Closed)
+    match move cur {
+        .Vorbis(r) => r.close()
+        .Wav(_) | .Flac(_) | .Closed => {}
+    }
+}
+
+/// Converts a floating-point sample to `i32`, saturating outside [-1, 1).
+@inline
+priv fn from_float(x: f64) -> i32 { std.f64.round(x * 2147483648.0).to_i32_sat() }
+
+/// Releases a memory-mapped file. If it failed there's nothing to do and nothing to lose: it has
+/// only been read from.
+pub fn close_map(move map: std.ReadMap) { map.close() catch { _ => {} } }

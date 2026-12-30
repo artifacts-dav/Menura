@@ -1,0 +1,323 @@
+/// Playback engine. Runs on its own thread: receives `Command` over a channel and publishes
+/// `Status` behind a `Mutex`, which the interface reads every frame.
+namespace menura.engine
+
+pub enum Command {
+    /// Opens a file and starts playing it.
+    Load { path: str }
+    Play
+    Pause
+    Stop
+    /// Seeks to a position, in milliseconds.
+    Seek(u64)
+    /// Linear gain, from 0 to 1. At 1 the samples are left untouched.
+    Gain(f32)
+    /// Changes output; if something is playing, it carries on through the new one at the same point.
+    Device(str)
+    Quit
+}
+
+@derive(Copy, Eq, Show)
+pub enum Phase { Stopped, Playing, Paused }
+
+/// What the engine tells the rest of the program.
+pub struct Status {
+    pub phase: Phase = .Stopped
+    pub path: str = ""
+    pub source: Option<menura.codec.Info> = .None
+    pub device: menura.alsa.DeviceInfo = menura.alsa.DeviceInfo {}
+    pub gain: f32 = 1.0
+    /// Sample that was playing at instant `stamp_ns`, and last sample handed to the driver.
+    pub heard: u64 = 0
+    pub written: u64 = 0
+    pub stamp_ns: u64 = 0
+    /// Times the buffer ran dry because data didn't arrive in time, in this song.
+    pub underruns: u64 = 0
+    /// Goes up every time a song ends on its own.
+    pub finished: u64 = 0
+    /// Goes up with every error; `error` is the latest.
+    pub errors: u64 = 0
+    pub error: str = ""
+    /// Latest mono samples; sample `i` of the song is at `i % TAP`.
+    priv tap: Vec<f32>
+}
+
+/// Samples kept for the spectrum: more than the output buffer at any sample rate.
+priv const TAP: u64 = 131072
+
+pub fn Status.new() -> Status { Status { tap: Vec.filled<f32>(TAP, 0.0) } }
+
+/// Position heard at `now_ns`, extrapolated from the engine's last update.
+pub fn Status.position(s: Status, now_ns: u64) -> u64 {
+    if !(s.phase is .Playing) || now_ns <= s.stamp_ns { return s.heard }
+    let .Some(src) = s.source else { return s.heard }
+    let since = (now_ns - s.stamp_ns) / 1000 * src.sample_rate.to_u64() / 1_000_000
+    std.num.min(s.heard + since, s.written)
+}
+
+/// Copies into `out` the samples ending at position `end`; missing ones are silence.
+pub fn Status.window(s: Status, end: u64, mut out: Vec<f32>) {
+    let n = out.len()
+    for i in 0..n {
+        let back = n - i
+        out[i] = if back > end || end - back >= s.written || end - back + TAP < s.written { 0.0 }
+            else { s.tap[(end - back) % TAP] }
+    }
+}
+
+priv fn Status.push(mut s: Status, samples: [i32], channels: u64, from: u64) {
+    let n = samples.len() / channels
+    for i in 0..n {
+        let sum: f64 = 0.0
+        for c in 0..channels { sum += samples[i * channels + c].to_f64() }
+        s.tap[(from + i) % TAP] = (sum / (channels.to_f64() * 2147483648.0)).to_f32()
+    }
+}
+
+/// What to do when leaving a song.
+priv enum Next { Idle, Load { path: str }, Quit }
+
+/// The thread's own state.
+priv struct Rig {
+    device: str
+    gain: f32 = 1.0
+    out: Option<menura.alsa.Output> = .None
+}
+
+/// How long the card is kept open between songs before releasing it.
+priv const RELEASE_AFTER_NS: u64 = 1_000_000_000
+
+/// Handles commands until `Quit` or until the channel is closed.
+pub fn run(commands: std.sync.Channel<Command>, status: std.sync.Mutex<Status>, device: str)
+    needs { menura.alsa.Alsa, menura.codec.VorbisFile, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Process }
+{
+    let rig = Rig { device: device.clone() }
+    let next = Next.Idle
+    loop {
+        let now = std.mem.replace(mut next, .Idle)
+        match move now {
+            .Quit => break
+            .Load { path } => {
+                next = play(mut rig, path, commands, status) catch { e => {
+                    report(status, e.detail)
+                    .Idle
+                } }
+            }
+            .Idle => {
+                let got = commands.recv_timeout(RELEASE_AFTER_NS)
+                if got is .Err(.Closed) { break }
+                let cmd = got.ok()
+                if move cmd is .Some(c) { next = idle_command(mut rig, move c, status) } else { release(mut rig) }
+            }
+        }
+        continue
+    }
+    release(mut rig)
+}
+
+/// A command with no song open.
+priv fn idle_command(mut rig: Rig, move cmd: Command, status: std.sync.Mutex<Status>) -> Next needs { menura.alsa.Alsa } {
+    match move cmd {
+        .Load { path } => return .Load { path }
+        .Quit => return .Quit
+        .Gain(g) => set_gain(mut rig, g, status)
+        .Device(name) => {
+            release(mut rig)
+            rig.device = name
+        }
+        .Play | .Pause | .Stop | .Seek(_) => {}
+    }
+    .Idle
+}
+
+priv fn set_gain(mut rig: Rig, gain: f32, status: std.sync.Mutex<Status>) {
+    rig.gain = std.num.clamp(gain, 0.0, 1.0)
+    status.with { mut s => s.gain = rig.gain }
+}
+
+priv fn release(mut rig: Rig) needs { menura.alsa.Alsa } {
+    if std.mem.take(mut rig.out) is .Some(out) { out.close() }
+}
+
+priv fn report(status: std.sync.Mutex<Status>, detail: str) {
+    status.with { mut s =>
+        s.phase = .Stopped
+        s.errors += 1
+        s.error = detail.clone()
+    }
+}
+
+/// Leaves open an output suitable for `info`, reusing the current one if it will do.
+priv fn ensure_output(mut rig: Rig, info: menura.codec.Info, status: std.sync.Mutex<Status>)
+    needs { menura.alsa.Alsa, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { menura.codec.Error }
+{
+    let reuse = match rig.out {
+        .Some(o) => rig.key(o.info) && o.info.sample_rate == info.sample_rate
+            && o.info.channels == info.channels && enough_bits(info, o.info.sample)
+        .None => false
+    }
+    if !reuse {
+        release(mut rig)
+        let out = menura.alsa.Output.open(rig.device, info.sample_rate, info.channels, info.bits) catch {
+            e => fail menura.codec.Error { detail: e.detail }
+        }
+        // Only the sound server uses a thread of its own; when direct, the deadlines aren't as tight.
+        if out.info.kind == "IOPLUG" { out.info.realtime = menura.realtime.ensure() }
+        status.with { mut s => s.device = out.info.clone() }
+        rig.out = .Some(move out)
+    }
+}
+
+/// `true` if the open output is the chosen one, even if it was opened through `plug`.
+priv fn Rig.key(r: Rig, info: menura.alsa.DeviceInfo) -> bool { info.name == r.device || info.name == "plug${r.device}" }
+
+/// Whether `sample` keeps all the bits of the source. A lossy format wants the maximum.
+pub fn enough_bits(info: menura.codec.Info, sample: menura.alsa.Sample) -> bool {
+    sample.bits() >= if info.bits == 0 { 24 } else { info.bits }
+}
+
+/// Plays a file until it ends or a command interrupts it.
+priv fn play(mut rig: Rig, path: str, commands: std.sync.Channel<Command>, status: std.sync.Mutex<Status>) -> Next
+    needs { menura.alsa.Alsa, menura.codec.VorbisFile, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Process }
+    fails { menura.codec.Error }
+{
+    let .Some(codec) = menura.codec.Codec.of_path(path) else {
+        fail menura.codec.Error { detail: "unsupported format" }
+    }
+    let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch {
+        e => fail menura.codec.Error { detail: "can't read the file: ${e.kind}" }
+    }
+    defer menura.codec.close_map(move map)
+    let data = map.view_of()
+    let dec = menura.codec.Decoder.open(codec, path, data)?
+    defer dec.close()
+    let info = dec.info()
+    ensure_output(mut rig, info, status)?
+    status.with { mut s =>
+        s.phase = .Playing
+        s.path = path.clone()
+        s.source = .Some(info)
+        s.heard = 0
+        s.written = 0
+        s.underruns = 0
+        s.stamp_ns = std.sys.Clock.now()
+    }
+
+    let channels = info.channels.to_u64()
+    let block: Vec<i32> = []
+    let at: u64 = 0
+    let playing = true
+    loop {
+        // When paused it waits for the next command; when playing, it only checks whether there is one.
+        let got: Option<Command> = if playing { commands.try_recv().ok() } else { (try commands.recv()).ok() }
+        if !playing && got is .None { return .Quit }
+        if move got is .Some(cmd) {
+            let target: Option<u64> = .None
+            match move cmd {
+                .Load { path: other } => {
+                    silence(mut rig)
+                    return .Load { path: other }
+                }
+                .Quit => return .Quit
+                .Stop => {
+                    silence(mut rig)
+                    release(mut rig)
+                    status.with { mut s =>
+                        s.phase = .Stopped
+                        s.heard = 0
+                        s.written = 0
+                    }
+                    return .Idle
+                }
+                .Pause => if playing {
+                    playing = false
+                    target = .Some(heard(rig, at))
+                }
+                .Play => playing = true
+                .Seek(ms) => target = .Some(std.num.min(ms * info.sample_rate.to_u64() / 1000, info.frames))
+                .Gain(g) => set_gain(mut rig, g, status)
+                .Device(name) => {
+                    target = .Some(heard(rig, at))
+                    silence(mut rig)
+                    release(mut rig)
+                    rig.device = name
+                    ensure_output(mut rig, info, status)?
+                }
+            }
+            // On stop or seek the buffer is dropped and the reader goes back to what was actually heard.
+            if target is .Some(frame) {
+                silence(mut rig)
+                dec.seek(data, frame)?
+                at = frame
+            }
+            status.with { mut s =>
+                s.phase = if playing { .Playing } else { .Paused }
+                if target is .Some(frame) {
+                    s.heard = frame
+                    s.written = frame
+                }
+                s.stamp_ns = std.sys.Clock.now()
+            }
+            continue
+        }
+
+        let n = dec.read(data, mut block)?
+        if n == 0 {
+            finish(mut rig)
+            status.with { mut s =>
+                s.phase = .Stopped
+                s.finished += 1
+            }
+            return .Idle
+        }
+        status.with { mut s => s.push(block, channels, at) }
+        if rig.gain < 1.0 {
+            let g = rig.gain.to_f64()
+            for x in mut block { x = std.f64.round(x.to_f64() * g).to_i32_sat() }
+        }
+        let missed = write(mut rig, block)?
+        at += n
+        let now_heard = heard(rig, at)
+        status.with { mut s =>
+            s.heard = now_heard
+            s.written = at
+            s.underruns += missed
+            s.stamp_ns = std.sys.Clock.now()
+        }
+        continue
+    }
+}
+
+
+/// Sample playing if `written` have been handed over.
+priv fn heard(rig: Rig, written: u64) -> u64 needs { menura.alsa.Alsa } {
+    let pending = if rig.out is .Some(o) { o.delay() } else { 0 }
+    written - std.num.min(pending, written)
+}
+
+priv fn silence(mut rig: Rig) needs { menura.alsa.Alsa } {
+    let out = std.mem.take(mut rig.out)
+    if move out is .Some(o) {
+        o.flush()
+        rig.out = .Some(move o)
+    }
+}
+
+priv fn finish(mut rig: Rig) needs { menura.alsa.Alsa } {
+    let out = std.mem.take(mut rig.out)
+    if move out is .Some(o) {
+        o.finish()
+        rig.out = .Some(move o)
+    }
+}
+
+priv fn write(mut rig: Rig, block: [i32]) -> u64 needs { menura.alsa.Alsa } fails { menura.codec.Error } {
+    let out = std.mem.take(mut rig.out)
+    let .Some(o) = move out else { return 0 }
+    let missed = o.write(block) catch { e => {
+        o.close()
+        fail menura.codec.Error { detail: e.detail }
+    } }
+    rig.out = .Some(move o)
+    missed
+}

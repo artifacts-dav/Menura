@@ -1,0 +1,233 @@
+/// Interface texts in several languages.
+///
+/// Each visible text is a variant of `Text`, and each language is a function that translates
+/// them all with a `match`: if one is missing, `blood check` says so. The data (names, numbers) go
+/// in the variant, and each language places them where they belong. Numbers with decimals arrive
+/// already formatted with `Lang.num`, so the separator is the language's.
+///
+/// To add a language:
+/// 1. Copy `en.blood` to `xx.blood`, rename `en`/`en_locale` and translate.
+/// 2. Add the variant to `Lang` and `LANGS`, and a branch in `Lang.locale` and `Lang.tr`.
+/// 3. `blood check` warns about anything missing.
+namespace menura.i18n
+
+@derive(Copy, Eq, Show)
+pub enum Lang { Es, En }
+
+/// All languages, in the order they are offered.
+pub const LANGS: [Lang; 2] = [.Es, .En]
+
+/// Language used if the system one isn't available.
+pub const FALLBACK: Lang = .En
+
+/// What each language declares about itself.
+pub struct Locale {
+    /// ISO 639-1 code, the one saved in the settings and looked up in `LANG`.
+    pub code: str
+    /// Its name in its own language.
+    pub name: str
+    /// Decimal separator.
+    pub decimal: str
+}
+
+pub fn Lang.locale(l: Lang) -> Locale {
+    match l {
+        .Es => es_locale()
+        .En => en_locale()
+    }
+}
+
+pub fn Lang.tr(l: Lang, t: Text) -> str {
+    match l {
+        .Es => es(t)
+        .En => en(t)
+    }
+}
+
+/// A number written with a decimal point, with the language's separator.
+pub fn Lang.num(l: Lang, s: str) -> str {
+    let sep = l.locale().decimal
+    if sep == "." { s.clone() } else { s.replace(".", sep) }
+}
+
+pub fn from_code(code: str) -> Option<Lang> {
+    for l in LANGS { if l.locale().code == code { return .Some(l) } }
+    .None
+}
+
+/// The language of a value like `es_ES.UTF-8`, `en_US` or `es`. `C` and `POSIX` are neither.
+pub fn from_locale(value: str) -> Option<Lang> {
+    let end = value.len()
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b == '_' || b == '.' || b == '@' || b == '-' {
+            end = i
+            break
+        }
+    }
+    from_code(std.text.ascii_lower_str(value[0..end].clone()))
+}
+
+/// The system language, with POSIX precedence: `LC_ALL`, `LC_MESSAGES` and `LANG`.
+pub fn system() -> Lang needs { std.sys.Env } {
+    for name in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if std.sys.Env.var_non_empty(name) is .Some(value) {
+            // The first one with a value wins, even if it's a language we don't have.
+            return from_locale(value) ?? FALLBACK
+        }
+    }
+    FALLBACK
+}
+
+@derive(Eq, Show)
+pub enum Text {
+    // Header bar
+    NoHome
+    Songs { n: u64 }
+    Filtered { shown: u64, total: u64 }
+    Reading { done: u64, total: u64 }
+    DismissNotice
+    Output
+    Settings
+    Rescan
+    SystemOutput
+    DirectOutput { name: str }
+
+    // Toasts
+    CantPlay { detail: str }
+    FullPath
+    FolderOffline { path: str }
+    Unreadable { name: str }
+    UnreadableMany { n: u64, name: str }
+    CantSaveSettings { why: str }
+    CantSaveLibrary { why: str }
+    NoZenity
+    AddFolderTitle
+
+    // List and search
+    Number
+    Title
+    Artist
+    Album
+    Format
+    Duration
+    Search
+    SearchLabel
+    Clear
+    NoMatches { query: str }
+    SearchFields
+    ClearSearch
+    ReadingLibrary
+    NoSongs
+    AddFolderHint
+    OpenSettings
+
+    // Settings
+    MusicFolders
+    BackToList
+    FoldersHint
+    Remove
+    FolderPath
+    Add
+    Browse
+    Language
+    LanguageAuto { name: str }
+
+    // Panel
+    NoTrack
+    Disc { n: u32 }
+    TrackNo { n: u32 }
+    Cover
+    NoCover
+    CoverEmbedded
+    CoverFile { name: str }
+    File
+    SampleRate
+    Resolution
+    Lossy
+    Bits { n: u32 }
+    FloatBits { n: u32 }
+    Channels
+    ChannelCount { n: u32 }
+    AvgBitrate
+    AudioDriver
+    Card
+    Module
+    Codec
+    Device
+    Samples
+    UsefulBits { format: str, n: u32 }
+    PeriodBuffer
+    Frames { period: u64, buffer: u64 }
+    Buffer
+    BufferMs { total: u64, used: u64 }
+    AudioThread
+    Realtime
+    NormalPriority
+    Underruns
+    UnderrunsShared { n: u64 }
+    KernelCard
+    ActualRate
+
+    // Signal
+    SignalTitle
+    SignalBadge { label: str }
+    BitPerfect
+    Direct
+    Shared
+    Altered
+    WhyDigitalVolume
+    WhyFewBits { output: u32, file: u32 }
+    WhyRateMismatch { output: str, file: str }
+    WhyResampled { from: str, to: str }
+    WhyPlugConverts
+    WhySoundServer
+    WhyFloat
+    WhyLossy
+    WhyBitPerfect
+
+    // Spectrum
+    Spectrum
+    SpectrumLabel
+    PlayingAt { rate: str }
+    PausedAt { rate: str }
+    RatePath { file: str, output: str }
+    RatePathCard { file: str, output: str, card: str }
+    Dominant { freq: str, level: str }
+
+    // Transport
+    Position
+    Shuffle
+    Repeat
+    RepeatAll
+    RepeatOne
+    Previous
+    Play
+    Pause
+    Stop
+    Next
+    Volume
+    Silence
+}
+
+test "detects the system language from the POSIX variables" {
+    assert from_locale("es_ES.UTF-8") == .Some(Lang.Es)
+    assert from_locale("EN_us") == .Some(Lang.En)
+    assert from_locale("es") == .Some(Lang.Es)
+    assert from_locale("C.UTF-8") == .None && from_locale("") == .None && from_locale("de_DE") == .None
+    let mx = std.sys.EnvMap.from([("LANG", "es_MX.UTF-8")]) ?? std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(mx) } { assert system() == .Es }
+    let gb = std.sys.EnvMap.from([("LANG", "es_MX.UTF-8"), ("LC_ALL", "en_GB")]) ?? std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(gb) } { assert system() == .En }
+    provide { std.sys.Env.Empty } { assert system() == FALLBACK }
+}
+
+test "each language has its own code and knows how to write numbers" {
+    for l in LANGS {
+        assert from_code(l.locale().code) == .Some(l)
+        assert !l.locale().name.is_empty()
+        // No text is left empty by mistake.
+        assert !l.tr(.Search).is_empty() && !l.tr(.WhyBitPerfect).is_empty()
+    }
+    assert Lang.Es.num("44.1") == "44,1" && Lang.En.num("44.1") == "44.1"
+}

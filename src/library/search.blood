@@ -1,0 +1,58 @@
+/// Library search: case- and accent-insensitive, by individual words.
+namespace menura.library
+
+/// The words of a query, already normalized. Empty if there is nothing to search for.
+pub fn search_words(query: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in fold(query).split(" ") {
+        let t = w.trim()
+        if !t.is_empty() { out.push(t.clone()) }
+    }
+    out
+}
+
+/// Each word has to appear in the title, the artist, the album, the genre, the year or the
+/// file name, in any order.
+pub fn Track.matches(t: Track, words: [str]) -> bool {
+    if words.len() == 0 { return true }
+    let hay = fold("${t.display_title()} ${t.artist} ${t.album_artist} ${t.album} ${t.genre} ${t.date} ${std.path.file_name(t.path) ?? t.path}")
+    for w in words {
+        if !hay.contains(w) { return false }
+    }
+    true
+}
+
+/// Lowercase and without accents or diaereses: "Café" and "cafe" are the same.
+pub fn fold(s: str) -> str {
+    let out = ""
+    for c in std.text.lower(s).chars() {
+        let plain: u32 = if c >= 0xE0 && c <= 0xE5 { 'a' }
+            else if c == 0xE7 { 'c' }
+            else if c >= 0xE8 && c <= 0xEB { 'e' }
+            else if c >= 0xEC && c <= 0xEF { 'i' }
+            else if c == 0xF1 { 'n' }
+            else if c >= 0xF2 && c <= 0xF6 { 'o' }
+            else if c >= 0xF9 && c <= 0xFC { 'u' }
+            else if c == 0xFD || c == 0xFF { 'y' }
+            else if c == '\t' { ' ' }
+            else { c }
+        std.text.push_char(mut out, std.text.Char(plain))
+    }
+    out
+}
+
+test "search ignores case and accents and requires every word" {
+    assert fold("Café Señor RÉSUMÉ") == "cafe senor resume"
+    assert search_words("  Héroes   bowie ") == ["heroes", "bowie"]
+    assert search_words("   ").is_empty()
+    let t = Track {
+        path: "/m/David Bowie/Heroes/03 - Sons.flac", size: 0, modified_ns: 0, title: "Héroes", artist: "David Bowie"
+        album: "\"Heroes\"", album_artist: "", genre: "Rock", date: "1977", track: 3, disc: 1, has_cover: false
+        codec: "FLAC", sample_rate: 44100, channels: 2, bits: 16, float: false, duration_ms: 1
+    }
+    assert t.matches(search_words(""))
+    assert t.matches(search_words("bowie heroes"))
+    assert t.matches(search_words("HEROES 1977"))
+    assert t.matches(search_words("sons.flac"))
+    assert !t.matches(search_words("bowie berlin"))
+}

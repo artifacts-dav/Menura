@@ -1,0 +1,210 @@
+/// Window drawing. These are pure functions of the state: they don't change it, they only send `Msg`.
+namespace menura.view
+
+pub fn draw(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
+    let w = v.width()
+    let h = v.height()
+    let list_h = std.num.max(h - CHROME_H, menura.app.ROW_H)
+    let st = v.style(ui.Style { bg: .Some(bg()) })
+    // A stack so the signal window stays above everything.
+    v.stack("app", ui.Box.fill()) { mut v =>
+        v.col("root", ui.Box { h: .Fill, style: st }) { mut v =>
+            top_bar(a, w, mut v)
+            v.row("body", ui.Box { h: .Fixed { pt: list_h + SEARCH_H + HEAD_H } }) { mut v =>
+                library(a, std.num.max(w - PANEL_W, 200.0), list_h, mut v)
+                panel(a, list_h + SEARCH_H + HEAD_H, mut v)
+            }
+            spectrum(a, w, mut v)
+            transport(a, w, mut v)
+        }
+        signal_dialog(a, mut v)
+    }
+    keys(a, mut v)
+}
+
+fn keys(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
+    let none = ui.Mods {}
+    // With the folder editor open, the keyboard is for typing the path.
+    if a.folders_open {
+        v.key(.Escape, none, .ShowFolders)
+        return
+    }
+    v.key(.Space, none, .Toggle)
+    v.key(.Enter, none, .PlaySelected)
+    v.key(.Up, none, .MoveSelection(-1))
+    v.key(.Down, none, .MoveSelection(1))
+    v.key(.PageUp, none, .MoveSelection(-10))
+    v.key(.PageDown, none, .MoveSelection(10))
+    v.key(.Left, none, .SeekBy(-5000))
+    v.key(.Right, none, .SeekBy(5000))
+    v.key(.Escape, none, .Dismiss)
+}
+
+fn top_bar(a: menura.app.App, w: f32, mut v: ui.View<menura.app.Msg>) {
+    let name = type(mut v, 15.0, ink(), ui.FACE_BOLD)
+    let dim = type(mut v, 12.0, muted(), ui.FACE_REGULAR)
+    let alert = type(mut v, 12.0, warning(), ui.FACE_MEDIUM)
+    let st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 0.0) })
+    v.row("top", ui.Box { h: .Fixed { pt: TOP_H }, gap: 12.0, align: .Center, style: st }) { mut v =>
+        v.text("name", "Menura", name)
+        v.text("count", summary(a), dim)
+        if a.message is .Some(m) {
+            cell(mut v, "message", "⚠ ${a.t(m)}", std.num.max(w - 800.0, 120.0), TOP_H, alert)
+            button(mut v, "dismiss", a.t(.DismissNotice), .Dismiss)
+        }
+        v.space()
+        v.text("out", a.t(.Output), dim)
+        devices(a, mut v)
+        signal_badge(a, mut v)
+        button(mut v, "folders", a.t(.Settings), .ShowFolders)
+        button(mut v, "rescan", a.t(.Rescan), .Rescan)
+    }
+}
+
+fn summary(a: menura.app.App) -> str {
+    if a.scanning { return a.t(.Reading { done: a.done, total: a.total }) }
+    let n = a.tracks.len()
+    if a.matches.len() != n { return a.t(.Filtered { shown: a.matches.len(), total: n }) }
+    a.t(.Songs { n })
+}
+
+fn devices(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
+    let labels: Vec<str> = [device_label(a, d) for d in a.devices]
+    let chosen: Option<u64> = .None
+    for i in 0..a.devices.len() { if a.devices[i].name == a.settings.device { chosen = .Some(i) } }
+    v.row("device", ui.Box { w: .Fixed { pt: 250.0 }, h: .Fixed { pt: 34.0 } }) { mut v =>
+        ui.kit.select(mut v, "pick", a.settings.device, labels, chosen, a.device_menu, .Dark, .DeviceMenu) { i => .PickDevice(i) }
+    }
+}
+
+fn device_label(a: menura.app.App, d: menura.kernel.Device) -> str {
+    if d.name == menura.alsa.SYSTEM { a.t(.SystemOutput) } else { a.t(.DirectOutput { name: d.label.clone() }) }
+}
+
+/// The signal status next to the output, which almost always decides it. Clicking it
+/// opens a window with the reason.
+fn signal_badge(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
+    let .Some(j) = a.verdict() else { return }
+    let (color, mark) = look(j.quality)
+    let pill = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(surface(), color, 0.14))
+        hover_bg: .Some(ui.Color.over_srgb(surface(), color, 0.26))
+        border: .Some(color.with_alpha(0.45))
+        border_w: 1.0
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 0.0)
+    })
+    let sign = type(mut v, 13.0, color, ui.FACE_BOLD)
+    let strong = type(mut v, 12.0, ink(), ui.FACE_SEMIBOLD)
+    v.row("signal", ui.Box { w: .Hug, h: .Fixed { pt: 34.0 }, gap: 6.0, align: .Center, style: pill }) { mut v =>
+        v.on_click(.SignalInfo)
+        let label = verdict_label(a, j)
+        v.describe_label(a.t(.SignalBadge { label: label.clone() }))
+        v.text("mark", mark, sign)
+        v.text("label", label, strong)
+    }
+}
+
+/// Window with the full verdict on the signal.
+fn signal_dialog(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
+    if !a.signal_open { return }
+    let .Some(j) = a.verdict() else { return }
+    let (color, mark) = look(j.quality)
+    let sign = type(mut v, 15.0, color, ui.FACE_BOLD)
+    let strong = type(mut v, 14.0, ink(), ui.FACE_SEMIBOLD)
+    let why = type(mut v, 13.0, rgb(0xd4d4d8), ui.FACE_REGULAR)
+    let card = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(surface(), color, 0.12))
+        radius: 6.0
+        pad: ui.Insets.xy(12.0, 10.0)
+    })
+    ui.kit.dialog(mut v, "signal", true, a.t(.SignalTitle), .Dark, .SignalInfo) { mut v =>
+        // With the window open, outside shortcuts don't arrive: Escape has to close it from here.
+        v.key(.Escape, ui.Mods {}, .SignalInfo)
+        v.col("verdict", ui.Box { gap: 6.0, style: card }) { mut v =>
+            v.row("line", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text("mark", mark, sign)
+                v.text("label", verdict_label(a, j), strong)
+            }
+            v.text_box("reason", verdict_reason(a, j.reason), .Fill, .Hug, why)
+        }
+    }
+}
+
+fn verdict_label(a: menura.app.App, j: menura.chain.Verdict) -> str {
+    a.t(match j.label() {
+        .BitPerfect => .BitPerfect
+        .Direct => .Direct
+        .Shared => .Shared
+        .Altered => .Altered
+    })
+}
+
+fn verdict_reason(a: menura.app.App, r: menura.chain.Reason) -> str {
+    a.t(match r {
+        .DigitalVolume => .WhyDigitalVolume
+        .FewBits { output, file } => .WhyFewBits { output, file }
+        .RateMismatch { output, file } => .WhyRateMismatch { output: a.khz(output), file: a.khz(file) }
+        .Resampled { from, to } => .WhyResampled { from: a.khz(from), to: a.khz(to) }
+        .PlugConverts => .WhyPlugConverts
+        .SoundServer => .WhySoundServer
+        .Float => .WhyFloat
+        .Lossy => .WhyLossy
+        .BitPerfect => .WhyBitPerfect
+    })
+}
+
+fn look(q: menura.chain.Quality) -> (ui.Color, str) {
+    match q {
+        .Exact => (good(), "✓")
+        .Unsure => (muted(), "?")
+        .Altered => (warning(), "!")
+    }
+}
+
+fn transport(a: menura.app.App, w: f32, mut v: ui.View<menura.app.Msg>) {
+    let time = type(mut v, 12.0, muted(), ui.FACE_REGULAR)
+    let st = v.style(ui.Style { bg: .Some(surface()), pad: ui.Insets.xy(16.0, 6.0) })
+    let total = a.duration_ms()
+    let active = total > 0
+    let inner = w - 32.0
+    v.col("transport", ui.Box { h: .Fixed { pt: TRANSPORT_H }, gap: 4.0, style: st }) { mut v =>
+        v.row("seek", ui.Box { h: .Fixed { pt: 22.0 }, gap: 10.0, align: .Center }) { mut v =>
+            cell(mut v, "at", menura.library.clock(a.position_ms), 56.0, 20.0, time, .End)
+            let at = if active { (a.position_ms.to_f64() / total.to_f64()).to_f32() } else { 0.0 }
+            slide(mut v, "bar", a.t(.Position), at, std.num.max(inner - 132.0, 60.0), active) { x => .SeekTo(x) }
+            cell(mut v, "total", menura.library.clock(total), 56.0, 20.0, time)
+        }
+        v.row("controls", ui.Box { h: .Fixed { pt: 50.0 }, align: .Center }) { mut v =>
+            let side = std.num.max((inner - 252.0) / 2.0, 100.0)
+            v.row("modes", ui.Box { w: .Fixed { pt: side }, gap: 8.0, align: .Center }) { mut v =>
+                toggle(mut v, "shuffle", a.t(.Shuffle), a.settings.shuffle, .Shuffle)
+                let label = a.t(match a.settings.repeat {
+                    .Off => .Repeat
+                    .All => .RepeatAll
+                    .One => .RepeatOne
+                })
+                toggle(mut v, "repeat", label, !(a.settings.repeat is .Off), .Repeat)
+            }
+            v.row("buttons", ui.Box { w: .Fixed { pt: 252.0 }, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
+                icon_button(mut v, "previous", a.t(.Previous), .Previous, 40.0, false, .Previous)
+                let playing = a.phase is .Playing
+                icon_button(mut v, "toggle", a.t(if playing { .Pause } else { .Play }), if playing { .Pause } else { .Play }, 48.0, true, .Toggle)
+                icon_button(mut v, "stop", a.t(.Stop), .Stop, 40.0, false, .Stop)
+                icon_button(mut v, "next", a.t(.Next), .Next, 40.0, false, .Next)
+            }
+            v.row("volume", ui.Box { w: .Fixed { pt: side }, gap: 10.0, align: .Center, justify: .End }) { mut v =>
+                v.text("label", a.t(.Volume), time)
+                slide(mut v, "bar", a.t(.Volume), a.settings.volume.to_f32() / 100.0, 120.0, true) { x => .Volume(x) }
+                cell(mut v, "value", volume_label(a, a.settings.volume), 60.0, 20.0, time, .End)
+            }
+        }
+    }
+}
+
+/// The actual attenuation applied, which is what matters.
+fn volume_label(a: menura.app.App, volume: u32) -> str {
+    if volume == 0 { return a.t(.Silence) }
+    if volume >= 100 { return "0 dB" }
+    decibels(a.lang(), 20.0 * std.f64.log10(menura.app.gain(volume).to_f64()))
+}

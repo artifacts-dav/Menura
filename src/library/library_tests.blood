@@ -1,0 +1,75 @@
+namespace menura.library
+
+priv fn silent(_done: u64, _total: u64) {}
+
+test "scan, save, load again and rescan only what changed" {
+    provide { std.sys.Host, std.Unsafe } {
+        provide { menura.codec.VorbisFile } {
+            let tmp = std.r#test.TempDir.with_prefix("menura")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = tmp.path()
+            let music = "$root/café"
+            std.sys.Fs.make_dir_all("$music/sub")?
+            std.sys.Fs.write("$music/b.ogg", std.sys.Fs.read("testdata/sine.ogg")?)?
+            std.sys.Fs.write("$music/sub/a.OGG", std.sys.Fs.read("testdata/cover.ogg")?)?
+            std.sys.Fs.write("$music/broken.flac", std.slice.to_vec(b"not audio"))?
+            std.sys.Fs.write("$music/note.txt", std.slice.to_vec(b"hello"))?
+
+            // The same folder twice, and one inside another, duplicates nothing.
+            let first = scan([music.clone(), music.clone(), "$music/sub"], [], silent)
+            assert first.tracks.len() == 2 && first.read == 2 && first.broken == 1
+            assert first.offline.is_empty()
+            let cover = first.tracks[1]
+            assert first.tracks[0].title == "Sine" && cover.title == "Has a cover" && cover.has_cover && cover.artist == "Example"
+            assert cover.sample_rate == 48000 && cover.duration_ms == 1000 && cover.bits == 0
+            assert cover.format_label() == "Ogg Vorbis 48"
+
+            let file = "$root/data/library.json"
+            menura.store.save_library(file, first.tracks)?
+            let loaded = menura.store.load_library(file)
+            assert loaded == first.tracks
+
+            let second = scan([music.clone()], loaded, silent)
+            assert second.read == 0 && second.tracks == loaded
+
+            // With the disk disconnected the songs are kept; removing the folder deletes them.
+            let moved = "$root/unmounted"
+            std.sys.Fs.rename(music, moved)?
+            let third = scan([music.clone()], loaded, silent)
+            assert third.offline == [music.clone()] && third.tracks.len() == 2
+            assert scan([], loaded, silent).tracks.is_empty()
+        }
+    }
+}
+
+test "settings are saved, and damaged ones are set aside without being lost" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("menura")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/config/settings.json"
+        assert menura.store.load_settings(path) == menura.store.Settings {}
+        let s = menura.store.Settings { folders: ["/café/ñ"], device: "hw:CARD=PCH,DEV=0", volume: 70, shuffle: true, repeat: .One, language: "en" }
+        menura.store.save_settings(path, s)?
+        assert menura.store.load_settings(path) == s
+        // A file from another version, with missing and extra keys.
+        std.sys.write_text(path, "{\"folders\":[\"/a\"],\"new\":1}")?
+        let partial = menura.store.load_settings(path)
+        assert partial.folders == ["/a"] && partial.volume == 100 && partial.language.is_empty()
+        std.sys.write_text(path, "{broken")?
+        assert menura.store.load_settings(path) == menura.store.Settings {}
+        assert std.sys.Fs.read_text("$path.bak")? == "{broken"
+    }
+}
+
+test "the order follows the record: artist, album, disc and track" {
+    let base = Track { path: "", size: 0, modified_ns: 0, title: "", artist: "", album: "", album_artist: "", genre: "", date: "", track: 0, disc: 0, has_cover: false, codec: "", sample_rate: 0, channels: 0, bits: 0, float: false, duration_ms: 0 }
+    let ts: Vec<Track> = [
+        Track { path: "4", ..base.clone() },
+        Track { path: "3", artist: "beta", album: "x", ..base.clone() },
+        Track { path: "2", artist: "Alpha", album: "x", disc: 2, track: 1, ..base.clone() },
+        Track { path: "1", artist: "guest", album_artist: "alpha", album: "x", disc: 1, track: 9, ..base.clone() },
+    ]
+    ts.sort_by { a, b => a.order(b) }
+    let got: Vec<str> = [t.path.clone() for t in ts]
+    assert got == ["1", "2", "3", "4"]
+}

@@ -1,0 +1,465 @@
+/// Application state and everything that can change it. It doesn't draw: `menura.view` does that.
+namespace menura.app
+
+@derive(Eq)
+pub enum Msg {
+    /// Clock: collects what the other threads have done.
+    Tick
+    Resized { h: f32 }
+
+    // List
+    Select(u64)
+    PlayTrack(u64)
+    PlaySelected
+    MoveSelection(i64)
+    ScrollBy(f32)
+    /// Fraction of the scroll range, from 0 to 1.
+    ScrollTo(f32)
+    /// Search box text.
+    Search(str)
+
+    // Transport
+    Toggle
+    Stop
+    Next
+    Previous
+    /// Fraction of the song, from 0 to 1.
+    SeekTo(f32)
+    SeekBy(i64)
+    Volume(f32)
+    Shuffle
+    Repeat
+
+    // Folders and output
+    ShowFolders
+    Draft(str)
+    AddDraft
+    Browse
+    RemoveFolder(u64)
+    Rescan
+    DeviceMenu
+    PickDevice(u64)
+    /// Code of the chosen language; empty to use the system one.
+    PickLanguage(str)
+    /// Opens or closes the explanation of the signal status, next to the output selector.
+    SignalInfo
+
+    /// Mouse position over the spectrum, from 0 to 1; `.None` when it leaves.
+    Probe(Option<f32>)
+    Dismiss
+}
+
+/// Height of a list row.
+pub const ROW_H: f32 = 30.0
+
+/// Image uploaded to the window.
+@derive(Copy)
+pub struct Art { pub id: ui.ImageId, pub w: f32, pub h: f32 }
+
+pub struct App {
+    pub settings: menura.store.Settings
+    pub paths: menura.store.Paths
+    pub tracks: Vec<menura.library.Track>
+    pub queue: menura.queue.Queue
+
+    pub selected: Option<u64> = .None
+    pub query: str = ""
+    /// The songs shown in the list, those matching `query`, in order.
+    pub matches: Vec<u64> = []
+    /// List scroll offset, in points.
+    pub top: f32 = 0.0
+    pub window_h: f32 = 820.0
+
+    pub phase: menura.engine.Phase = .Stopped
+    pub position_ms: u64 = 0
+    pub source: Option<menura.codec.Info> = .None
+    pub device: menura.alsa.DeviceInfo = menura.alsa.DeviceInfo {}
+    pub hardware: Option<menura.kernel.Hardware> = .None
+    pub underruns: u64 = 0
+    /// Samples handed to the driver that haven't played yet.
+    pub pending: u64 = 0
+    pub analyzer: menura.spectrum.Analyzer
+    pub probe: Option<f32> = .None
+
+    pub devices: Vec<menura.kernel.Device> = []
+    pub device_menu: bool = false
+    pub signal_open: bool = false
+    pub folders_open: bool = false
+    pub draft: str = ""
+    pub scanning: bool = false
+    pub done: u64 = 0
+    pub total: u64 = 0
+    /// Notice in the top bar.
+    pub message: Option<menura.i18n.Text> = .None
+    /// System language, for when the settings don't set one.
+    pub system_lang: menura.i18n.Lang = menura.i18n.FALLBACK
+
+    pub art: Option<Art> = .None
+    pub art_origin: Option<menura.art.Origin> = .None
+    /// Freshly loaded cover: the main loop uploads it to the window.
+    pub new_art: Option<menura.art.Cover> = .None
+    /// The current cover is no longer valid.
+    pub drop_art: bool = false
+    priv art_for: str = ""
+
+    priv finished: u64 = 0
+    priv errors: u64 = 0
+    priv ticked_ns: u64 = 0
+    priv unsaved_since: Option<u64> = .None
+}
+
+pub fn App.new(settings: menura.store.Settings, paths: menura.store.Paths, tracks: Vec<menura.library.Track>, seed: u64) -> App {
+    let queue = menura.queue.Queue.new(settings.shuffle, settings.repeat, seed)
+    queue.reset(tracks.len(), .None)
+    let a = App {
+        queue
+        folders_open: settings.folders.is_empty()
+        settings: settings.clone()
+        paths: paths.clone()
+        tracks: tracks.clone()
+        analyzer: menura.spectrum.Analyzer.new()
+    }
+    a.refilter()
+    a
+}
+
+/// Rebuilds the list of visible songs.
+pub fn App.refilter(mut a: App) {
+    let words = menura.library.search_words(a.query)
+    a.matches.clear()
+    for i in 0..a.tracks.len() {
+        if a.tracks[i].matches(words) { a.matches.push(i) }
+    }
+}
+
+/// List row where song `i` is shown, if it is.
+pub fn App.row_of(a: App, i: u64) -> Option<u64> {
+    for p in 0..a.matches.len() { if a.matches[p] == i { return .Some(p) } }
+    .None
+}
+
+/// The loaded song or, if there is none, the selected one.
+pub fn App.shown(a: App) -> Option<u64> { if a.queue.current() is .Some(i) { .Some(i) } else { a.selected } }
+
+pub fn App.duration_ms(a: App) -> u64 {
+    if a.phase is .Stopped { return 0 }
+    if a.source is .Some(s) { s.duration_ms() } else { 0 }
+}
+
+/// Linear gain of the volume control. It's cubic, closer to how we hear; at 100 % it is exactly 1
+/// and the samples are left untouched.
+pub fn gain(volume: u32) -> f32 {
+    if volume >= 100 { return 1.0 }
+    let x = volume.to_f32() / 100.0
+    x * x * x
+}
+
+pub fn App.settings_gain(a: App) -> f32 { gain(a.settings.volume) }
+
+/// The interface language: the one chosen in the settings or, failing that, the system one.
+pub fn App.lang(a: App) -> menura.i18n.Lang {
+    menura.i18n.from_code(a.settings.language) ?? a.system_lang
+}
+
+/// A text in the interface language.
+pub fn App.t(a: App, t: menura.i18n.Text) -> str { a.lang().tr(t) }
+
+/// A frequency in kHz, without unit, with the language's decimal separator.
+pub fn App.khz(a: App, rate: u32) -> str { a.lang().num(menura.library.khz(rate)) }
+
+/// What happens to the signal on its way to the card. Only known while something is playing.
+pub fn App.verdict(a: App) -> Option<menura.chain.Verdict> {
+    if a.phase is .Stopped { return .None }
+    let .Some(src) = a.source else { return .None }
+    .Some(menura.chain.judge(src, a.device, a.hardware, a.settings_gain()))
+}
+
+/// Height of the list area, given the window's.
+pub fn App.list_h(a: App) -> f32 { std.num.max(a.window_h - menura.view.CHROME_H, ROW_H) }
+
+pub fn App.max_top(a: App) -> f32 { std.num.max(a.matches.len().to_f32() * ROW_H - a.list_h(), 0.0) }
+
+priv fn App.scroll(mut a: App, to: f32) { a.top = std.num.clamp(to, 0.0, a.max_top()) }
+
+/// Scrolls the list just enough for row `i` to be visible.
+priv fn App.reveal(mut a: App, i: u64) {
+    let .Some(p) = a.row_of(i) else { return }
+    let y = p.to_f32() * ROW_H
+    if y < a.top { a.scroll(y) } else if y + ROW_H > a.top + a.list_h() { a.scroll(y + ROW_H - a.list_h()) }
+}
+
+/// Applies a message. Commands for the other threads go out through their channels.
+pub fn App.update(
+    mut a: App,
+    move msg: Msg,
+    engine: std.sync.Channel<menura.engine.Command>,
+    library: std.sync.Channel<menura.jobs.LibraryJob>,
+) needs { std.sys.Clock } {
+    // Any other user action closes the output menu.
+    if !(msg is .Tick | .Resized { .. } | .Probe(_) | .DeviceMenu | .PickDevice(_)) { a.device_menu = false }
+    // And the signal explanation, likewise.
+    if !(msg is .Tick | .Resized { .. } | .Probe(_) | .SignalInfo) { a.signal_open = false }
+    match move msg {
+        // Nothing playing means no signal to explain.
+        .Tick => if a.phase is .Stopped { a.signal_open = false }
+        .Resized { h } => {
+            a.window_h = h
+            a.scroll(a.top)
+        }
+
+        .Select(i) => a.selected = .Some(i)
+        .PlayTrack(i) => a.start(i, engine)
+        .PlaySelected => if a.selected is .Some(i) { a.start(i, engine) }
+        .MoveSelection(by) => {
+            let n = a.matches.len()
+            if n == 0 || a.folders_open { return }
+            // It moves through the visible rows, not through the whole library.
+            let at: Option<u64> = if a.selected is .Some(i) { a.row_of(i) } else { .None }
+            let from = if at is .Some(p) { p.to_i64() + by } else { 0 }
+            let to = a.matches[std.num.clamp(from, 0, n.to_i64() - 1).to_u64()]
+            a.selected = .Some(to)
+            a.reveal(to)
+        }
+        .Search(text) => {
+            a.query = text
+            a.refilter()
+            // The selection stays if visible; otherwise the first match, so that Enter plays it.
+            let seen = if a.selected is .Some(i) { a.row_of(i).is_some() } else { false }
+            if !seen { a.selected = a.matches.get_cloned(0) }
+            a.scroll(a.top)
+            if a.selected is .Some(i) { a.reveal(i) }
+        }
+        .ScrollBy(dy) => a.scroll(a.top + dy)
+        .ScrollTo(ratio) => a.scroll(ratio * a.max_top())
+
+        .Toggle => match a.phase {
+            .Playing => send(engine, .Pause)
+            .Paused => send(engine, .Play)
+            .Stopped => if a.selected is .Some(i) { a.start(i, engine) } else { a.advance(false, engine) }
+        }
+        .Stop => send(engine, .Stop)
+        .Next => a.advance(false, engine)
+        .Previous => {
+            // As in any player: if the song is already well under way, go back to its start.
+            if a.position_ms > 3000 { send(engine, .Seek(0)) }
+            else if a.queue.previous() is .Some(i) { a.load(i, engine) }
+        }
+        .SeekTo(ratio) => {
+            let ms = (ratio.to_f64() * a.duration_ms().to_f64()).to_u64()
+            if !(a.phase is .Stopped) {
+                a.position_ms = ms
+                send(engine, .Seek(ms))
+            }
+        }
+        .SeekBy(ms) => if !(a.phase is .Stopped) {
+            let to = std.num.max(a.position_ms.to_i64() + ms, 0).to_u64()
+            send(engine, .Seek(std.num.min(to, a.duration_ms())))
+        }
+        .Volume(ratio) => {
+            a.settings.volume = std.f32.round(ratio * 100.0).to_u32()
+            send(engine, .Gain(gain(a.settings.volume)))
+            a.touch()
+        }
+        .Shuffle => {
+            a.settings.shuffle = !a.settings.shuffle
+            a.queue.set_shuffle(a.settings.shuffle)
+            a.touch()
+        }
+        .Repeat => {
+            a.settings.repeat = match a.settings.repeat {
+                .Off => .All
+                .All => .One
+                .One => .Off
+            }
+            a.queue.repeat = a.settings.repeat
+            a.touch()
+        }
+
+        .ShowFolders => a.folders_open = !a.folders_open
+        .Draft(text) => a.draft = text
+        .AddDraft => {
+            let text = std.mem.take(mut a.draft)
+            a.add_folder(text.trim(), library)
+        }
+        .Browse => { let _ = library.send(.Browse { title: a.t(.AddFolderTitle) }) }
+        .RemoveFolder(i) => if i < a.settings.folders.len() {
+            let _ = try a.settings.folders.remove(i)
+            a.touch()
+            a.rescan(library)
+        }
+        .Rescan => a.rescan(library)
+        .DeviceMenu => a.device_menu = !a.device_menu
+        .PickDevice(i) => {
+            a.device_menu = false
+            if i < a.devices.len() {
+                let name = a.devices[i].name.clone()
+                if name != a.settings.device {
+                    a.settings.device = name.clone()
+                    send(engine, .Device(name))
+                    a.touch()
+                }
+            }
+        }
+        .SignalInfo => a.signal_open = !a.signal_open && a.verdict().is_some()
+        .Probe(x) => a.probe = x
+        .PickLanguage(code) => if code != a.settings.language {
+            a.settings.language = code
+            a.touch()
+        }
+        .Dismiss => a.message = .None
+    }
+}
+
+priv fn send(engine: std.sync.Channel<menura.engine.Command>, move cmd: menura.engine.Command) {
+    let _ = engine.send(move cmd)
+}
+
+/// Notes that there are settings to save.
+priv fn App.touch(mut a: App) needs { std.sys.Clock } { a.unsaved_since = .Some(std.sys.Clock.now()) }
+
+/// Plays the song the user picks.
+priv fn App.start(mut a: App, i: u64, engine: std.sync.Channel<menura.engine.Command>) {
+    if i >= a.tracks.len() { return }
+    a.queue.select(i)
+    a.load(i, engine)
+}
+
+/// Moves to the next one. At the end of the list, it stops.
+priv fn App.advance(mut a: App, auto: bool, engine: std.sync.Channel<menura.engine.Command>) {
+    if a.queue.next(auto) is .Some(i) { a.load(i, engine) }
+}
+
+priv fn App.load(mut a: App, i: u64, engine: std.sync.Channel<menura.engine.Command>) {
+    a.message = .None
+    a.selected = .Some(i)
+    a.position_ms = 0
+    a.reveal(i)
+    send(engine, .Load { path: a.tracks[i].path.clone() })
+}
+
+pub fn App.rescan(mut a: App, library: std.sync.Channel<menura.jobs.LibraryJob>) {
+    let _ = library.send(.Scan { folders: a.settings.folders.clone(), known: a.tracks.clone() })
+}
+
+priv fn App.add_folder(mut a: App, folder: str, library: std.sync.Channel<menura.jobs.LibraryJob>) needs { std.sys.Clock } {
+    if folder.is_empty() { return }
+    if !folder.starts_with("/") {
+        a.message = .Some(.FullPath)
+        return
+    }
+    let path = std.path.normalize(folder)
+    if a.settings.folders.contains(path) { return }
+    a.settings.folders.push(path)
+    a.touch()
+    a.rescan(library)
+}
+
+/// Collects what the other threads have published and analyzes the spectrum.
+pub fn App.sync(
+    mut a: App,
+    status: std.sync.Mutex<menura.engine.Status>,
+    results: std.sync.Mutex<menura.jobs.Results>,
+    engine: std.sync.Channel<menura.engine.Command>,
+    library: std.sync.Channel<menura.jobs.LibraryJob>,
+    helper: std.sync.Channel<menura.jobs.HelperJob>,
+) needs { std.sys.Clock, std.sys.Fs } {
+    let now = std.sys.Clock.now()
+    let dt = std.num.min((now - std.num.min(a.ticked_ns, now)).to_f32() / 1.0e9, 0.25)
+    a.ticked_ns = now
+    a.sync_engine(status, now, dt, engine)
+    a.sync_results(results, library)
+
+    let want = if a.shown() is .Some(i) { a.tracks[i].path.clone() } else { "" }
+    if want != a.art_for {
+        a.art_for = want.clone()
+        a.drop_art = true
+        if !want.is_empty() { let _ = helper.send(.Cover { path: want }) }
+    }
+    if a.unsaved_since is .Some(t) { if now > t + 1_000_000_000 { a.save() } }
+}
+
+priv fn App.sync_engine(
+    mut a: App, status: std.sync.Mutex<menura.engine.Status>, now: u64, dt: f32,
+    engine: std.sync.Channel<menura.engine.Command>,
+) {
+    let ended = false
+    status.with { mut s =>
+        a.phase = s.phase
+        a.source = s.source
+        if s.device != a.device { a.device = s.device.clone() }
+        a.underruns = s.underruns
+        let at = s.position(now)
+        a.pending = s.written - std.num.min(at, s.written)
+        if s.finished > a.finished {
+            a.finished = s.finished
+            ended = true
+        }
+        if s.errors > a.errors {
+            a.errors = s.errors
+            a.message = .Some(.CantPlay { detail: s.error.clone() })
+        }
+        if a.source is .Some(src) {
+            a.position_ms = if s.phase is .Stopped { 0 } else { at * 1000 / std.num.max(src.sample_rate.to_u64(), 1) }
+            a.analyzer.fit(src.sample_rate)
+            // Stopped or paused, silence is analyzed so the bars fall.
+            s.window(if s.phase is .Playing { at } else { 0 }, mut a.analyzer.input)
+        }
+    }
+    if a.source is .Some(src) { a.analyzer.analyze(src.sample_rate, dt) }
+    if ended { a.advance(true, engine) }
+}
+
+priv fn App.sync_results(
+    mut a: App, results: std.sync.Mutex<menura.jobs.Results>, library: std.sync.Channel<menura.jobs.LibraryJob>,
+) needs { std.sys.Clock } {
+    let scan: Option<menura.library.Scan> = .None
+    let picked: Option<str> = .None
+    results.with { mut r =>
+        a.scanning = r.scanning
+        a.done = r.done
+        a.total = r.total
+        a.hardware = menura.kernel.behind(r.hardware, if a.phase is .Stopped { -1 } else { a.device.card }, a.device.device)
+        if r.devices != a.devices { a.devices = r.devices.clone() }
+        scan = std.mem.take(mut r.scan)
+        picked = std.mem.take(mut r.picked)
+        if std.mem.take(mut r.message) is .Some(m) { a.message = .Some(m) }
+        // A cover that arrives late, for a song no longer shown, is discarded.
+        if std.mem.take(mut r.cover_for) is .Some(path) {
+            let cover = std.mem.take(mut r.cover)
+            if path == a.art_for { a.new_art = move cover }
+        }
+    }
+    if move scan is .Some(s) { a.adopt(move s) }
+    if picked is .Some(dir) { a.add_folder(dir, library) }
+}
+
+/// Replaces the list with the freshly scanned one without losing the current song or the selection.
+fn App.adopt(mut a: App, move s: menura.library.Scan) {
+    let playing = if a.queue.current() is .Some(i) { a.tracks[i].path.clone() } else { "" }
+    let chosen = if a.selected is .Some(i) { a.tracks[i].path.clone() } else { "" }
+    let broken = std.path.file_name(s.broken_path) ?? s.broken_path.clone()
+    if s.offline.len() > 0 { a.message = .Some(.FolderOffline { path: s.offline[0].clone() }) }
+    else if s.broken == 1 { a.message = .Some(.Unreadable { name: broken }) }
+    else if s.broken > 1 { a.message = .Some(.UnreadableMany { n: s.broken, name: broken }) }
+    if s.tracks == a.tracks { return }
+    a.tracks = std.mem.take(mut s.tracks)
+    a.queue.reset(a.tracks.len(), a.index_of(playing))
+    a.selected = a.index_of(chosen)
+    a.refilter()
+    a.scroll(a.top)
+}
+
+priv fn App.index_of(a: App, path: str) -> Option<u64> {
+    if path.is_empty() { return .None }
+    for i in 0..a.tracks.len() { if a.tracks[i].path == path { return .Some(i) } }
+    .None
+}
+
+/// Saves the settings if there are pending changes.
+pub fn App.save(mut a: App) needs { std.sys.Fs } {
+    if a.unsaved_since is .None { return }
+    a.unsaved_since = .None
+    menura.store.save_settings(a.paths.settings, a.settings) catch {
+        e => a.message = .Some(.CantSaveSettings { why: "${e.kind}" })
+    }
+}

@@ -1,0 +1,82 @@
+/// What is kept between sessions, in two JSON files:
+///
+/// - `settings.json`: folders and preferences, in `$XDG_CONFIG_HOME/menura` (`~/.config`).
+/// - `library.json`: songs and metadata, in `$XDG_DATA_HOME/menura` (`~/.local/share`).
+namespace menura.store
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Repeat { Off, All, One }
+
+@derive(std.Json, Eq)
+pub struct Settings {
+    pub folders: Vec<str> = []
+    /// Audio output, with its ALSA name.
+    pub device: str = "default"
+    /// From 0 to 100.
+    pub volume: u32 = 100
+    pub shuffle: bool = false
+    pub repeat: Repeat = .Off
+    /// Interface language code; empty to use the system one.
+    pub language: str = ""
+}
+
+/// Changes when `Track` stops being compatible; everything is then rescanned.
+priv const VERSION: u32 = 1
+
+@derive(std.Json)
+priv struct Library { version: u32, tracks: Vec<menura.library.Track> }
+
+pub struct Paths { pub settings: str, pub library: str }
+
+/// Paths according to XDG. Fails only if there is neither `$HOME` nor XDG variables.
+pub fn Paths.find() -> Paths needs { std.sys.Env } fails { NotFound } {
+    Paths {
+        settings: std.path.join(xdg("XDG_CONFIG_HOME", ".config")?, "menura/settings.json")
+        library: std.path.join(xdg("XDG_DATA_HOME", ".local/share")?, "menura/library.json")
+    }
+}
+
+priv fn xdg(name: str, fallback: str) -> str needs { std.sys.Env } fails { NotFound } {
+    if std.sys.Env.var_non_empty(name) is .Some(dir) { return dir }
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else { fail NotFound {} }
+    std.path.join(home, fallback)
+}
+
+/// Reads the settings. If they don't exist, the defaults; if they're damaged, the defaults too, but keeping the
+/// original as `settings.json.bak` so the folder list isn't lost.
+pub fn load_settings(path: str) -> Settings needs { std.sys.Fs } {
+    let read = try std.sys.Fs.read(path)
+    let .Ok(raw) = read else { return Settings {} }
+    match try std.json.decode_bytes<Settings>(raw) {
+        .Ok(s) => s.clone()
+        .Err(_) => {
+            std.sys.Fs.rename(path, "$path.bak") catch { _ => {} }
+            Settings {}
+        }
+    }
+}
+
+pub fn save_settings(path: str, s: Settings) needs { std.sys.Fs } fails { std.sys.IoError } {
+    save(path, std.json.encode(s))?
+}
+
+/// Reads the library. It's a cache of what is in the files: if it can't be read it starts
+/// empty, and the next scan rebuilds it.
+pub fn load_library(path: str) -> Vec<menura.library.Track> needs { std.sys.Fs } {
+    let read = try std.sys.Fs.read(path)
+    let .Ok(raw) = read else { return [] }
+    match try std.json.decode_bytes<Library>(raw) {
+        .Ok(l) => if l.version == VERSION { l.tracks.clone() } else { [] }
+        .Err(_) => []
+    }
+}
+
+pub fn save_library(path: str, tracks: Vec<menura.library.Track>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    save(path, std.json.encode(Library { version: VERSION, tracks: tracks.clone() }))?
+}
+
+/// Atomic write: an interruption halfway leaves the previous file intact.
+priv fn save(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
+}

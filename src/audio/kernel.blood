@@ -1,0 +1,117 @@
+/// What the kernel (`/proc/asound`) says about the cards and what they're doing right now.
+///
+/// It's the only way to know what rate the card really runs at when the sound goes
+/// through the sound server, because ALSA then only sees the server.
+namespace menura.kernel
+
+/// An output the user can choose.
+@derive(Eq, Show)
+pub struct Device { pub name: str, pub label: str }
+
+/// Real state of a card output while playing.
+@derive(Eq, Show)
+pub struct Hardware {
+    pub card: u32 = 0
+    pub device: u32 = 0
+    pub label: str = ""
+    pub sample_rate: u32 = 0
+    pub format: str = ""
+    pub channels: u32 = 0
+    pub period_frames: u64 = 0
+    pub buffer_frames: u64 = 0
+}
+
+/// The available outputs: the system one and each card in direct mode.
+pub fn devices() -> Vec<Device> needs { std.sys.Fs } {
+    let out: Vec<Device> = [Device { name: menura.alsa.SYSTEM.clone(), label: "" }]
+    let pcm = std.sys.Fs.read_text("/proc/asound/pcm") ?? ""
+    for p in parse_pcm(pcm) {
+        let id = std.sys.Fs.read_text("/proc/asound/card${p.card}/id") ?? ""
+        // The identifier doesn't change on reboot or when plugging in another USB device; the number does.
+        let card = if id.is_empty() { "${p.card}" } else { id.trim() }
+        out.push(Device { name: "hw:CARD=$card,DEV=${p.device}", label: "${p.name} · $card" })
+    }
+    out
+}
+
+/// The outputs of any card that are playing right now.
+pub fn running() -> Vec<Hardware> needs { std.sys.Fs } {
+    let out: Vec<Hardware> = []
+    let pcm = std.sys.Fs.read_text("/proc/asound/pcm") ?? ""
+    for p in parse_pcm(pcm) {
+        let dir = "/proc/asound/card${p.card}/pcm${p.device}p/sub0"
+        let status = std.sys.Fs.read_text("$dir/status") ?? ""
+        if !status.contains("RUNNING") { continue }
+        let hw = parse_hw_params(std.sys.Fs.read_text("$dir/hw_params") ?? "")
+        hw.label = p.name.clone()
+        hw.card = p.card.to_u32()
+        hw.device = p.device.to_u32()
+        out.push(move hw)
+    }
+    out
+}
+
+/// Which of the active outputs is ours. With the card opened directly it's known; through
+/// the sound server (`card < 0`), only if there's a single active one: with more, no guessing.
+pub fn behind(active: [Hardware], card: i32, device: u32) -> Option<Hardware> {
+    if card < 0 { return if active.len() == 1 { .Some(active[0].clone()) } else { .None } }
+    for hw in active { if hw.card.to_i64() == card.to_i64() && hw.device == device { return .Some(hw.clone()) } }
+    .None
+}
+
+@derive(Eq, Show)
+priv struct Pcm { card: u64, device: u64, name: str }
+
+/// Lines like `00-01: ALC892 Digital : ALC892 Digital : playback 1`.
+priv fn parse_pcm(text: str) -> Vec<Pcm> {
+    let out: Vec<Pcm> = []
+    for line in text.lines() {
+        if !line.contains("playback") || line.len() < 7 || line.byte(2) != '-' { continue }
+        let card: Option<u64> = try std.num.parse_u64(line[0..2])
+        let device: Option<u64> = try std.num.parse_u64(line[3..5])
+        let (.Some(card), .Some(device)) = (card, device) else { continue }
+        let rest: view str = line[6..]
+        let end = rest.find(" : ") ?? rest.len()
+        out.push(Pcm { card, device, name: rest[..end].trim() })
+    }
+    out
+}
+
+priv fn parse_hw_params(text: str) -> Hardware {
+    let hw = Hardware {}
+    for line in text.lines() {
+        let .Some(at) = std.bytes.find_byte_opt(std.bytes.of_str(line), ':') else { continue }
+        let value = line[at + 1..].trim()
+        let first = value.split(" ")[0].clone()
+        let n = std.num.parse_u64(first) ?? 0
+        match line[0..at] {
+            "rate" => hw.sample_rate = n.to_u32()
+            "format" => hw.format = value
+            "channels" => hw.channels = n.to_u32()
+            "period_size" => hw.period_frames = n
+            "buffer_size" => hw.buffer_frames = n
+            _ => {}
+        }
+    }
+    hw
+}
+
+test "reads /proc/asound/pcm and leaves out the inputs" {
+    let got = parse_pcm("00-00: ALC892 Analog : ALC892 Analog : playback 1 : capture 1\n00-02: ALC892 Alt : ALC892 Alt : capture 1\n01-03: HDMI 0 : HDMI 0 : playback 1\n")
+    assert got == [Pcm { card: 0, device: 0, name: "ALC892 Analog" }, Pcm { card: 1, device: 3, name: "HDMI 0" }]
+}
+
+test "reads hw_params, also with the output closed" {
+    let hw = parse_hw_params("access: MMAP_INTERLEAVED\nformat: S32_LE\nsubformat: STD\nchannels: 2\nrate: 96000 (96000/1)\nperiod_size: 1024\nbuffer_size: 32768\n")
+    assert hw == Hardware { label: "", sample_rate: 96000, format: "S32_LE", channels: 2, period_frames: 1024, buffer_frames: 32768 }
+    assert parse_hw_params("closed\n") == Hardware {}
+}
+
+test "matches the open output with its card, and doesn't guess if there are several" {
+    let analog = Hardware { card: 0, device: 0, sample_rate: 48000 }
+    let hdmi = Hardware { card: 1, device: 3, sample_rate: 192000 }
+    let both: Vec<Hardware> = [analog.clone(), hdmi.clone()]
+    assert behind(both, 1, 3) == .Some(hdmi)
+    assert behind(both, 1, 7) == .None && behind(both, -1, 0) == .None
+    assert behind([analog.clone()], -1, 0) == .Some(analog)
+}

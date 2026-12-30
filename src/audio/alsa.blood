@@ -1,0 +1,330 @@
+/// Audio output over ALSA (libasound).
+///
+/// Two ways to play:
+/// - `default`: through the system sound server (PipeWire or PulseAudio), which mixes
+///   with other programs and may resample.
+/// - `hw:CARD=…,DEV=…`: straight to the card and exclusively, at the file's sample rate.
+namespace menura.alsa
+
+/// `pcm`, `hw`, `sw`, `info` and `ctl` are opaque libasound pointers, treated as `u64`.
+pub shareable extern service Alsa {
+    fn version() -> std.ffi.CStr = "snd_asoundlib_version"
+    fn strerror(code: i32) -> std.ffi.CStr = "snd_strerror"
+
+    fn open(mut pcm: u64, name: std.ffi.CStr, stream: i32, mode: i32) -> i32 = "snd_pcm_open"
+    fn close(pcm: u64) -> i32 = "snd_pcm_close"
+    fn prepare(pcm: u64) -> i32 = "snd_pcm_prepare"
+    fn drop_now(pcm: u64) -> i32 = "snd_pcm_drop"
+    fn drain(pcm: u64) -> i32 = "snd_pcm_drain"
+    fn recover(pcm: u64, err: i32, silent: i32) -> i32 = "snd_pcm_recover"
+    fn write(pcm: u64, @ptr data: [u8], frames: u64) -> i64 = "snd_pcm_writei"
+    fn delay(pcm: u64, mut frames: i64) -> i32 = "snd_pcm_delay"
+    fn avail(pcm: u64) -> i64 = "snd_pcm_avail_update"
+    fn kind(pcm: u64) -> i32 = "snd_pcm_type"
+    fn kind_name(kind: i32) -> std.ffi.CStr = "snd_pcm_type_name"
+
+    fn hw_new(mut hw: u64) -> i32 = "snd_pcm_hw_params_malloc"
+    fn hw_free(hw: u64) = "snd_pcm_hw_params_free"
+    fn hw_any(pcm: u64, hw: u64) -> i32 = "snd_pcm_hw_params_any"
+    fn hw_resample(pcm: u64, hw: u64, on: u32) -> i32 = "snd_pcm_hw_params_set_rate_resample"
+    fn hw_access(pcm: u64, hw: u64, access: i32) -> i32 = "snd_pcm_hw_params_set_access"
+    fn hw_format(pcm: u64, hw: u64, format: i32) -> i32 = "snd_pcm_hw_params_set_format"
+    fn hw_channels(pcm: u64, hw: u64, channels: u32) -> i32 = "snd_pcm_hw_params_set_channels"
+    fn hw_rate(pcm: u64, hw: u64, rate: u32, dir: i32) -> i32 = "snd_pcm_hw_params_set_rate"
+    fn hw_period(pcm: u64, hw: u64, mut us: u32, mut dir: i32) -> i32 = "snd_pcm_hw_params_set_period_time_near"
+    fn hw_buffer(pcm: u64, hw: u64, mut us: u32, mut dir: i32) -> i32 = "snd_pcm_hw_params_set_buffer_time_near"
+    fn hw_apply(pcm: u64, hw: u64) -> i32 = "snd_pcm_hw_params"
+    fn hw_get_ratio(hw: u64, mut num: u32, mut den: u32) -> i32 = "snd_pcm_hw_params_get_rate_numden"
+    fn hw_get_sbits(hw: u64) -> i32 = "snd_pcm_hw_params_get_sbits"
+    fn hw_get_period(hw: u64, mut frames: u64, mut dir: i32) -> i32 = "snd_pcm_hw_params_get_period_size"
+    fn hw_get_buffer(hw: u64, mut frames: u64) -> i32 = "snd_pcm_hw_params_get_buffer_size"
+
+    fn sw_new(mut sw: u64) -> i32 = "snd_pcm_sw_params_malloc"
+    fn sw_free(sw: u64) = "snd_pcm_sw_params_free"
+    fn sw_current(pcm: u64, sw: u64) -> i32 = "snd_pcm_sw_params_current"
+    fn sw_start(pcm: u64, sw: u64, frames: u64) -> i32 = "snd_pcm_sw_params_set_start_threshold"
+    fn sw_apply(pcm: u64, sw: u64) -> i32 = "snd_pcm_sw_params"
+
+    fn info_new(mut info: u64) -> i32 = "snd_pcm_info_malloc"
+    fn info_free(info: u64) = "snd_pcm_info_free"
+    fn info(pcm: u64, info: u64) -> i32 = "snd_pcm_info"
+    fn info_card(info: u64) -> i32 = "snd_pcm_info_get_card"
+    fn info_device(info: u64) -> u32 = "snd_pcm_info_get_device"
+    fn info_name(info: u64) -> std.ffi.CStr = "snd_pcm_info_get_name"
+
+    fn ctl_open(mut ctl: u64, name: std.ffi.CStr, mode: i32) -> i32 = "snd_ctl_open"
+    fn ctl_close(ctl: u64) -> i32 = "snd_ctl_close"
+    fn card_new(mut info: u64) -> i32 = "snd_ctl_card_info_malloc"
+    fn card_free(info: u64) = "snd_ctl_card_info_free"
+    fn card_info(ctl: u64, info: u64) -> i32 = "snd_ctl_card_info"
+    fn card_driver(info: u64) -> std.ffi.CStr = "snd_ctl_card_info_get_driver"
+    fn card_long(info: u64) -> std.ffi.CStr = "snd_ctl_card_info_get_longname"
+    fn card_mixer(info: u64) -> std.ffi.CStr = "snd_ctl_card_info_get_mixername"
+}
+
+/// ALSA name of the system output.
+pub const SYSTEM: str = "default"
+
+/// Sample format the card receives.
+@derive(Copy, Eq, Show)
+pub enum Sample { S32, S24Packed, S16 }
+
+pub fn Sample.name(s: Sample) -> str {
+    match s {
+        .S32 => "S32_LE"
+        .S24Packed => "S24_3LE"
+        .S16 => "S16_LE"
+    }
+}
+
+pub fn Sample.bits(s: Sample) -> u32 {
+    match s {
+        .S32 => 32
+        .S24Packed => 24
+        .S16 => 16
+    }
+}
+
+/// `SND_PCM_FORMAT_*` constants from asoundlib.h.
+priv fn Sample.code(s: Sample) -> i32 {
+    match s {
+        .S32 => 10
+        .S24Packed => 32
+        .S16 => 2
+    }
+}
+
+/// Everything the driver reports about an open output.
+@derive(Eq)
+pub struct DeviceInfo {
+    /// Opened ALSA name, for example `hw:CARD=PCH,DEV=0`.
+    pub name: str = ""
+    /// PCM type: `HW`, `PLUG`, `IOPLUG` (sound server)…
+    pub kind: str = ""
+    pub sample: Sample = .S32
+    pub sample_rate: u32 = 0
+    /// Exact clock rate as a fraction, as the driver gives it.
+    pub rate_num: u32 = 0
+    pub rate_den: u32 = 1
+    pub channels: u32 = 0
+    /// Bits the converter actually uses within `sample`; 0 if it doesn't say.
+    pub significant_bits: u32 = 0
+    pub period_frames: u64 = 0
+    pub buffer_frames: u64 = 0
+    /// Card and device; `card < 0` when going through the sound server.
+    pub card: i32 = -1
+    pub device: u32 = 0
+    pub pcm_name: str = ""
+    pub driver: str = ""
+    pub card_name: str = ""
+    pub mixer: str = ""
+    /// Goes straight to the card, with no conversions in between.
+    pub direct: bool = false
+    /// Whether the thread that hands the sound to the server runs in real time; `.None` if there is no such thread.
+    pub realtime: Option<bool> = .None
+}
+
+/// An open, configured output. It must be closed with `close`.
+pub struct Output {
+    pub info: DeviceInfo
+    priv pcm: u64
+    /// Bytes in the card's format, reused between blocks.
+    priv bytes: std.bytes.Bytes
+}
+
+@derive(Eq, Show)
+pub struct Error { pub detail: str, pub code: i32 = 0 }
+
+priv const EBUSY: i32 = 16
+priv const ENODEV: i32 = 19
+priv const ENOENT: i32 = 2
+
+/// `true` if it fails because another program has the card.
+pub fn Error.busy(e: Error) -> bool { e.code == -EBUSY }
+
+priv fn check(code: i32, doing: str) needs { Alsa } fails { Error } {
+    if code >= 0 { return }
+    let why = if code == -EBUSY {
+        "another program is using the card"
+    } else if code == -ENODEV || code == -ENOENT {
+        "the device is not connected"
+    } else {
+        Alsa.strerror(code).to_str() ?? "error $code"
+    }
+    fail Error { detail: "$doing: $why", code }
+}
+
+/// Opens `name` for `rate`/`channels`, with the shortest format that keeps `bits` (0: the best).
+///
+/// If a direct card doesn't support the file's format, it is opened through `plug`, which
+/// converts it; `info.direct` then becomes `false`.
+pub fn Output.open(name: str, rate: u32, channels: u32, bits: u32) -> Output needs { Alsa } fails { Error } {
+    if !name.starts_with("hw:") { return open_with(name, rate, channels, bits, true)? }
+    match try open_with(name, rate, channels, bits, false) {
+        .Ok(out) => return move out
+        .Err(e) => if e.code != UNSUPPORTED { fail e }
+    }
+    open_with("plug$name", rate, channels, bits, true)?
+}
+
+/// `Error.code` when the card doesn't support the format (not an ALSA error).
+priv const UNSUPPORTED: i32 = 1
+
+priv fn open_with(name: str, rate: u32, channels: u32, bits: u32, convert: bool) -> Output needs { Alsa } fails { Error } {
+    let pcm: u64 = 0
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(name) catch { _ => fail Error { detail: "invalid device name" } }
+        check(Alsa.open(mut pcm, c, 0, 0), "can't open the output")?
+    }
+    errdefer close_pcm(pcm)
+
+    let hw: u64 = 0
+    check(Alsa.hw_new(mut hw), "out of memory")?
+    defer Alsa.hw_free(hw)
+    check(Alsa.hw_any(pcm, hw), "the output offers no configurations")?
+    if convert { check(Alsa.hw_resample(pcm, hw, 1), "can't enable conversion")? }
+    check(Alsa.hw_access(pcm, hw, 3), "interleaved access not available")?
+    let sample = pick_format(pcm, hw, bits)?
+    if Alsa.hw_channels(pcm, hw, channels) < 0 {
+        fail Error { detail: "the output doesn't support $channels channels", code: UNSUPPORTED }
+    }
+    if Alsa.hw_rate(pcm, hw, rate, 0) < 0 {
+        fail Error { detail: "the output doesn't support $rate Hz", code: UNSUPPORTED }
+    }
+    // 200 ms of buffer in 40 ms periods: plenty of headroom without the controls feeling sluggish.
+    let dir: i32 = 0
+    let buffer_us: u32 = 200_000
+    let period_us: u32 = 40_000
+    check(Alsa.hw_buffer(pcm, hw, mut buffer_us, mut dir), "buffer not supported")?
+    dir = 0
+    check(Alsa.hw_period(pcm, hw, mut period_us, mut dir), "period not supported")?
+    check(Alsa.hw_apply(pcm, hw), "the output rejects the configuration")?
+
+    let info = DeviceInfo { name: name.clone(), sample, sample_rate: rate, channels, rate_num: rate }
+    let num: u32 = 0
+    let den: u32 = 0
+    if Alsa.hw_get_ratio(hw, mut num, mut den) >= 0 && den != 0 {
+        info.rate_num = num
+        info.rate_den = den
+    }
+    info.significant_bits = std.num.max(Alsa.hw_get_sbits(hw), 0).to_u32()
+    dir = 0
+    let _ = Alsa.hw_get_period(hw, mut info.period_frames, mut dir)
+    let _ = Alsa.hw_get_buffer(hw, mut info.buffer_frames)
+    info.kind = Alsa.kind_name(Alsa.kind(pcm)).to_str() ?? ""
+    info.direct = !convert
+    describe(pcm, mut info)
+
+    let sw: u64 = 0
+    check(Alsa.sw_new(mut sw), "out of memory")?
+    defer Alsa.sw_free(sw)
+    check(Alsa.sw_current(pcm, sw), "no software parameters")?
+    // Start playing with the buffer almost full.
+    check(Alsa.sw_start(pcm, sw, info.buffer_frames - std.num.min(info.period_frames, info.buffer_frames)), "invalid start threshold")?
+    check(Alsa.sw_apply(pcm, sw), "the output rejects the software parameters")?
+    Output { info: move info, pcm, bytes: std.bytes.Bytes.new() }
+}
+
+/// The first format the output supports without losing bits; if there is none, the one with the most bits.
+priv fn pick_format(pcm: u64, hw: u64, bits: u32) -> Sample needs { Alsa } fails { Error } {
+    let order: [Sample; 3] = if bits != 0 && bits <= 16 { [.S16, .S32, .S24Packed] }
+        else { [.S32, .S24Packed, .S16] }
+    for s in order {
+        if Alsa.hw_format(pcm, hw, s.code()) >= 0 { return s }
+    }
+    fail Error { detail: "the output supports neither 16, 24 nor 32-bit PCM", code: UNSUPPORTED }
+}
+
+/// Card details. If anything fails it stays blank: it's only information.
+priv fn describe(pcm: u64, mut info: DeviceInfo) needs { Alsa } {
+    let p: u64 = 0
+    if Alsa.info_new(mut p) < 0 { return }
+    defer Alsa.info_free(p)
+    if Alsa.info(pcm, p) < 0 { return }
+    info.card = Alsa.info_card(p)
+    info.device = Alsa.info_device(p)
+    info.pcm_name = Alsa.info_name(p).to_str() ?? ""
+    if info.card < 0 { return }
+
+    let ctl: u64 = 0
+    let opened = provide { std.mem.Arena } {
+        match try std.ffi.CStr.from_str("hw:${info.card}") {
+            .Ok(c) => Alsa.ctl_open(mut ctl, c, 0)
+            .Err(_) => -1
+        }
+    }
+    if opened < 0 { return }
+    defer { let _ = Alsa.ctl_close(ctl) }
+    let card: u64 = 0
+    if Alsa.card_new(mut card) < 0 { return }
+    defer Alsa.card_free(card)
+    if Alsa.card_info(ctl, card) < 0 { return }
+    info.driver = Alsa.card_driver(card).to_str() ?? ""
+    info.card_name = Alsa.card_long(card).to_str() ?? ""
+    info.mixer = Alsa.card_mixer(card).to_str() ?? ""
+}
+
+priv fn close_pcm(pcm: u64) needs { Alsa } { let _ = Alsa.close(pcm) }
+
+/// Writes `samples` (left-aligned) and waits for them to fit. Returns how many times the
+/// buffer ran dry because data didn't arrive in time.
+pub fn Output.write(mut o: Output, samples: [i32]) -> u64 needs { Alsa } fails { Error } {
+    o.bytes.clear()
+    pack(samples, o.info.sample, mut o.bytes)
+    let frame = (o.info.channels * (o.info.sample.bits() / 8)).to_u64()
+    let raw = o.bytes.view_of()
+    let from: u64 = 0
+    let underruns: u64 = 0
+    while from < raw.len() {
+        let n = Alsa.write(o.pcm, raw[from..], (raw.len() - from) / frame)
+        if n < 0 {
+            underruns += 1
+            check(Alsa.recover(o.pcm, n.to_i32(), 1), "the output has stopped")?
+        } else {
+            from += n.to_u64() * frame
+        }
+    }
+    underruns
+}
+
+/// Per-channel samples already written that haven't come out of the speakers yet.
+pub fn Output.delay(o: Output) -> u64 needs { Alsa } {
+    let frames: i64 = 0
+    if Alsa.delay(o.pcm, mut frames) < 0 || frames < 0 { 0 } else { frames.to_u64() }
+}
+
+/// Goes silent at once and discards whatever is left in the buffer.
+pub fn Output.flush(mut o: Output) needs { Alsa } {
+    let _ = Alsa.drop_now(o.pcm)
+    let _ = Alsa.prepare(o.pcm)
+}
+
+/// Waits until everything written has played.
+pub fn Output.finish(mut o: Output) needs { Alsa } {
+    let _ = Alsa.drain(o.pcm)
+    let _ = Alsa.prepare(o.pcm)
+}
+
+pub fn Output.close(move o: Output) needs { Alsa } { close_pcm(o.pcm) }
+
+/// Converts left-aligned samples to the card's format, truncating if they don't fit.
+priv fn pack(samples: [i32], s: Sample, mut out: std.bytes.Bytes) {
+    match s {
+        .S32 => for x in samples { out.push_u32_le(x.to_u32()) }
+        .S24Packed => for x in samples { out.push_u24_le(x.to_u32() >> 8) }
+        .S16 => for x in samples { out.push_u16_le((x.to_u32() >> 16).to_u16()) }
+    }
+}
+
+test "pack keeps the high bits in every format" {
+    let xs: Vec<i32> = [0x12345678, -256]
+    let b = std.bytes.Bytes.new()
+    pack(xs, .S32, mut b)
+    assert std.bytes.eq(b, [0x78u8, 0x56, 0x34, 0x12, 0x00, 0xFF, 0xFF, 0xFF])
+    b.clear()
+    pack(xs, .S24Packed, mut b)
+    assert std.bytes.eq(b, [0x56u8, 0x34, 0x12, 0xFF, 0xFF, 0xFF])
+    b.clear()
+    pack(xs, .S16, mut b)
+    assert std.bytes.eq(b, [0x34u8, 0x12, 0xFF, 0xFF])
+}

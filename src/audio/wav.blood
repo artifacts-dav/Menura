@@ -1,0 +1,113 @@
+/// WAV (RIFF): 8- to 32-bit integer PCM and 32- and 64-bit floating point.
+namespace menura.codec
+
+@derive(Copy)
+pub struct WavReader {
+    pub info: Info
+    priv start: u64
+    priv stride: u64
+    priv at: u64 = 0
+}
+
+priv const WAV_BLOCK: u64 = 4096
+priv const TAG_PCM: u16 = 1
+priv const TAG_FLOAT: u16 = 3
+priv const TAG_EXTENSIBLE: u16 = 0xFFFE
+
+/// A RIFF chunk: identifier and position of its content within the file.
+@derive(Copy)
+pub struct Chunk { pub id: u32, pub from: u64, pub to: u64 }
+
+/// The chunk starting at `at`, trimmed to the end of the file. Many programs leave the
+/// `data` size wrong when recording live, so it isn't treated as an error.
+pub fn riff_chunk(data: [u8], at: u64) -> Option<Chunk> {
+    if at + 8 > data.len() { return .None }
+    let size = std.bytes.load_u32_le(data, at + 4).to_u64()
+    let from = at + 8
+    .Some(Chunk { id: std.bytes.load_u32_be(data, at), from, to: std.num.min(from + size, data.len()) })
+}
+
+/// Chunks are aligned to 2 bytes.
+pub fn Chunk.next(c: Chunk) -> u64 { c.to + c.to % 2 }
+
+pub fn is_riff_wave(data: [u8]) -> bool {
+    data.len() >= 12 && std.bytes.eq(data[0..4], b"RIFF") && std.bytes.eq(data[8..12], b"WAVE")
+}
+
+pub const CHUNK_FMT: u32 = 0x666D_7420
+pub const CHUNK_DATA: u32 = 0x6461_7461
+
+pub fn WavReader.open(data: [u8]) -> WavReader fails { Error } {
+    if !is_riff_wave(data) { fail Error { detail: "not a RIFF/WAVE file" } }
+    let tag: u16 = 0
+    let channels: u32 = 0
+    let rate: u32 = 0
+    let bits: u32 = 0
+    let at: u64 = 12
+    while riff_chunk(data, at) is .Some(c) {
+        if c.id == CHUNK_FMT {
+            if c.to - c.from < 16 { fail Error { detail: "incomplete WAV header" } }
+            tag = std.bytes.load_u16_le(data, c.from)
+            channels = std.bytes.load_u16_le(data, c.from + 2).to_u32()
+            rate = std.bytes.load_u32_le(data, c.from + 4)
+            bits = std.bytes.load_u16_le(data, c.from + 14).to_u32()
+            if tag == TAG_EXTENSIBLE && c.to - c.from >= 26 { tag = std.bytes.load_u16_le(data, c.from + 24) }
+        } else if c.id == CHUNK_DATA {
+            let pcm = tag == TAG_PCM && (bits == 8 || bits == 16 || bits == 24 || bits == 32)
+            let float = tag == TAG_FLOAT && (bits == 32 || bits == 64)
+            if !pcm && !float { fail Error { detail: "WAV with $bits-bit encoding $tag, not supported" } }
+            if channels == 0 || channels > 8 || rate == 0 { fail Error { detail: "invalid WAV header" } }
+            let stride = channels.to_u64() * (bits / 8).to_u64()
+            return WavReader {
+                info: Info { codec: .Wav, sample_rate: rate, channels, bits, float, frames: (c.to - c.from) / stride }
+                start: c.from
+                stride
+            }
+        }
+        at = c.next()
+    }
+    fail Error { detail: "WAV without audio data" }
+}
+
+pub fn WavReader.read(mut r: WavReader, data: [u8], mut out: Vec<i32>) -> u64 {
+    out.clear()
+    let n = std.num.min(WAV_BLOCK, r.info.frames - r.at)
+    let from = r.start + r.at * r.stride
+    let raw = data[from..from + n * r.stride]
+    let count = n * r.info.channels.to_u64()
+    if r.info.float {
+        for i in 0..count {
+            out.push(from_float(if r.info.bits == 32 {
+                std.f32.from_bits(std.bytes.load_u32_le(raw, i * 4)).to_f64()
+            } else {
+                std.f64.from_bits(std.bytes.load_u64_le(raw, i * 8))
+            }))
+        }
+    } else {
+        unpack_pcm(raw, r.info.bits, mut out)
+        // 8-bit WAV is the only unsigned one.
+        if r.info.bits == 8 { for x in mut out { x = x ^ std.i32.MIN } }
+    }
+    r.at += n
+    n
+}
+
+pub fn WavReader.seek(mut r: WavReader, frame: u64) { r.at = std.num.min(frame, r.info.frames) }
+
+/// Appends to `out` the signed little-endian PCM from `raw`, left-aligned. Each sample
+/// takes exactly the bytes needed for `bits`, sign-extended if there are bits to spare.
+priv fn unpack_pcm(raw: [u8], bits: u32, mut out: Vec<i32>) {
+    let width = (bits.to_u64() + 7) / 8
+    let shift = 32 - bits
+    let n = raw.len() / width
+    out.reserve(n)
+    if width == 2 {
+        for i in 0..n { out.push((std.bytes.load_u16_le(raw, i * 2).to_u32() << shift).to_i32()) }
+    } else if width == 3 {
+        for i in 0..n { out.push((std.bytes.load_u24_le(raw, i * 3) << shift).to_i32()) }
+    } else if width == 4 {
+        for i in 0..n { out.push((std.bytes.load_u32_le(raw, i * 4) << shift).to_i32()) }
+    } else {
+        for x in raw { out.push((x.to_u32() << shift).to_i32()) }
+    }
+}

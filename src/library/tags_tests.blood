@@ -1,0 +1,126 @@
+namespace menura.tags
+
+priv fn be32(mut b: std.bytes.Bytes, n: u64) { b.push_u32_be(n.to_u32()) }
+
+priv fn picture_block() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    be32(mut b, 3)
+    be32(mut b, 9)
+    b.push_str("image/png")
+    be32(mut b, 5)
+    b.push_str("front")
+    for _ in 0..4u64 { be32(mut b, 1) }
+    be32(mut b, 4)
+    b.push_str("\u{89}PN")
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn comments(list: [str]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(4)
+    b.push_str("test")
+    b.push_u32_le(list.len().to_u32())
+    for c in list {
+        b.push_u32_le(c.len().to_u32())
+        b.push_str(c)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn block(mut b: std.bytes.Bytes, head: u8, body: [u8]) {
+    b.push_byte(head)
+    b.push_u24_be(body.len().to_u32())
+    b.push_bytes(body)
+}
+
+priv fn flac_file() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("fLaC")
+    block(mut b, 0, Vec.filled<u8>(34, 0))
+    block(mut b, 4, comments(["Title=Café", "ARTIST=One", "artist=Two", "album=Record", "TRACKNUMBER=03/12", "DISCNUMBER=2", "DATE=1997", "odd", "GENRE= Jazz "]))
+    block(mut b, 0x86, picture_block())
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "FLAC: case-insensitive comments, first value, numbers and cover" {
+    let t = read(.Flac, flac_file(), true)
+    assert t.title == "Café" && t.artist == "One" && t.album == "Record" && t.genre == "Jazz"
+    assert t.track == 3 && t.disc == 2 && t.date == "1997"
+    assert t.has_cover && t.cover.len() == 4
+    let light = read(.Flac, flac_file(), false)
+    assert light.has_cover && light.cover.is_empty()
+}
+
+test "a file cut at any point doesn't break the reader" {
+    let full = flac_file()
+    for n in 0..full.len() {
+        let _ = read(.Flac, full.view_of()[0..n], true)
+        let _ = read(.Wav, full.view_of()[0..n], true)
+        let _ = read(.Vorbis, full.view_of()[0..n], true)
+    }
+    let w = wav_file()
+    for n in 0..w.len() { let _ = read(.Wav, w.view_of()[0..n], true) }
+    // And with any byte changed: impossible lengths included.
+    for i in 0..w.len() {
+        let bad = w.clone()
+        bad[i] = 0xFF
+        let _ = read(.Wav, bad, true)
+    }
+    for i in 0..full.len() {
+        let bad = full.clone()
+        bad[i] = 0xFF
+        let _ = read(.Flac, bad, true)
+    }
+    assert w.len() > 0
+}
+
+priv fn id3_frame(mut b: std.bytes.Bytes, id: str, body: [u8]) {
+    b.push_str(id)
+    be32(mut b, body.len())
+    b.push_u16_be(0)
+    b.push_bytes(body)
+}
+
+priv fn wav_file() -> Vec<u8> {
+    let id3 = std.bytes.Bytes.new()
+    // UTF-16 with BOM: "Año"
+    id3_frame(mut id3, "TIT2", [1u8, 0xFF, 0xFE, 0x41, 0, 0xF1, 0, 0x6F, 0])
+    // Latin-1: "Ñu"
+    id3_frame(mut id3, "TPE1", [0u8, 0xD1, 0x75])
+    id3_frame(mut id3, "TRCK", [3u8, '7', '/', '9'])
+    id3_frame(mut id3, "APIC", b"\x00image/jpeg\x00\x03\x00JPEG")
+    let b = std.bytes.Bytes.new()
+    b.push_str("RIFF")
+    b.push_u32_le(0)
+    b.push_str("WAVELIST")
+    b.push_u32_le(4 + 8 + 4 + 8 + 4)
+    b.push_str("INFOINAM")
+    b.push_u32_le(3)
+    b.push_bytes(b"no\x00\x00")
+    b.push_str("IPRD")
+    b.push_u32_le(4)
+    b.push_bytes(b"LP1\x00")
+    b.push_str("id3 ")
+    b.push_u32_le(10 + id3.len().to_u32())
+    b.push_bytes(b"ID3\x03\x00\x00\x00\x00")
+    b.push_byte((id3.len() >> 7).to_u8())
+    b.push_byte((id3.len() & 127).to_u8())
+    b.push_bytes(id3.view_of())
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "WAV: ID3v2 takes precedence over INFO, which fills in what's missing" {
+    let t = read(.Wav, wav_file(), true)
+    assert t.title == "Año" && t.artist == "Ñu" && t.album == "LP1" && t.track == 7
+    assert std.bytes.eq(t.cover, b"JPEG")
+}
+
+test "Ogg: tags of a real file" {
+    provide { std.sys.Host } {
+        let file = std.sys.Fs.read("testdata/sine.ogg")?
+        let t = read(.Vorbis, file, false)
+        assert t.title == "Sine" && t.artist == "Example" && !t.has_cover
+        let cover = read(.Vorbis, std.sys.Fs.read("testdata/cover.ogg")?, true)
+        assert cover.title == "Has a cover" && cover.cover.len() > 1000
+    }
+}

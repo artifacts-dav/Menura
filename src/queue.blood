@@ -1,0 +1,125 @@
+/// Playback order: next, previous, shuffle and repeat. Works with indices into the
+/// song list and knows nothing about audio.
+namespace menura.queue
+
+pub struct Queue {
+    /// Song indices in the order they will play.
+    priv order: Vec<u64>
+    /// Position in `order` of the current song.
+    priv at: Option<u64> = .None
+    pub shuffle: bool
+    pub repeat: menura.store.Repeat
+    priv rng: std.rand.Rng
+}
+
+pub fn Queue.new(shuffle: bool, repeat: menura.store.Repeat, seed: u64) -> Queue {
+    Queue { order: [], shuffle, repeat, rng: std.rand.seeded(seed) }
+}
+
+/// Rebuilds the order for a list of `count` songs, keeping `current` as the current one.
+pub fn Queue.reset(mut q: Queue, count: u64, current: Option<u64>) {
+    q.order = [i for i in 0..count]
+    q.at = current
+    if q.shuffle { q.mix(current) }
+}
+
+/// Shuffles everything and puts `first` in front, so the rest of the list plays afterwards.
+priv fn Queue.mix(mut q: Queue, first: Option<u64>) {
+    let n = q.order.len()
+    q.rng.shuffle(mut q.order.items.slice_mut(0, n))
+    if first is .Some(track) {
+        for i in 0..n {
+            if q.order[i] == track {
+                q.order.swap(0, i)
+                break
+            }
+        }
+        q.at = .Some(0)
+    }
+}
+
+pub fn Queue.current(q: Queue) -> Option<u64> { if q.at is .Some(i) { .Some(q.order[i]) } else { .None } }
+
+pub fn Queue.set_shuffle(mut q: Queue, on: bool) {
+    q.shuffle = on
+    let current = q.current()
+    q.reset(q.order.len(), current)
+}
+
+/// The user picks a song from the list.
+pub fn Queue.select(mut q: Queue, track: u64) {
+    if q.shuffle { q.mix(.Some(track)) } else { q.at = .Some(track) }
+}
+
+/// The next song. `auto` means the current one ended on its own: only then does
+/// "repeat one" count, because the next button always advances. `.None` is the end of the list.
+pub fn Queue.next(mut q: Queue, auto: bool) -> Option<u64> {
+    let n = q.order.len()
+    if n == 0 { return .None }
+    if auto && q.repeat is .One && q.at is .Some(_) { return q.current() }
+    let to = if q.at is .Some(i) { i + 1 } else { 0 }
+    if to >= n {
+        if !(q.repeat is .All) { return .None }
+        if q.shuffle {
+            // New round, new order, but without immediately repeating the one that just played.
+            let last = q.order[n - 1]
+            q.mix(.None)
+            if n > 1 && q.order[0] == last { q.order.swap(0, n - 1) }
+        }
+        to = 0
+    }
+    q.at = .Some(to)
+    q.current()
+}
+
+pub fn Queue.previous(mut q: Queue) -> Option<u64> {
+    let n = q.order.len()
+    let .Some(i) = q.at else { return .None }
+    if n == 0 { return .None }
+    if i == 0 && !(q.repeat is .All) { return q.current() }
+    q.at = .Some(if i == 0 { n - 1 } else { i - 1 })
+    q.current()
+}
+
+test "in order: advances, goes back, and stops at the end" {
+    let q = Queue.new(false, .Off, 1)
+    q.reset(3, .None)
+    assert q.next(false) == .Some(0u64) && q.next(true) == .Some(1u64) && q.next(true) == .Some(2u64)
+    assert q.next(true) == .None && q.current() == .Some(2u64)
+    assert q.previous() == .Some(1u64) && q.previous() == .Some(0u64) && q.previous() == .Some(0u64)
+}
+
+test "repeat all wraps around, and repeat one only affects the end of the song" {
+    let q = Queue.new(false, .All, 1)
+    q.reset(2, .Some(1))
+    assert q.next(true) == .Some(0u64) && q.previous() == .Some(1u64)
+    q.repeat = .One
+    assert q.next(true) == .Some(1u64) && q.current() == .Some(1u64)
+    q.select(0)
+    assert q.next(false) == .Some(1u64)
+}
+
+test "shuffle: all play once, starting with the chosen one, and without repeating on wraparound" {
+    let q = Queue.new(true, .All, 42)
+    q.reset(50, .None)
+    q.select(7)
+    let heard: Set<u64> = Set.new()
+    let _ = heard.insert(7)
+    let last: u64 = 7
+    for _ in 1..50u64 {
+        last = q.next(true) ?? 99
+        let _ = heard.insert(last)
+    }
+    assert heard.len() == 50
+    assert q.next(true) != .Some(last)
+    // Turning it off goes back to list order from the current song.
+    q.select(10)
+    q.set_shuffle(false)
+    assert q.current() == .Some(10u64) && q.next(true) == .Some(11u64)
+}
+
+test "an empty list does nothing" {
+    let q = Queue.new(true, .All, 1)
+    q.reset(0, .None)
+    assert q.next(true) == .None && q.previous() == .None && q.current() == .None
+}

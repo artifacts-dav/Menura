@@ -1,0 +1,167 @@
+namespace menura.codec
+
+/// 24-bit stereo ramp: every sample is different, so an off-by-one shows.
+priv fn ramp24(frames: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for i in 0..frames {
+        b.push_u24_le((i * 7).to_u32() & 0x7FFFFF)
+        b.push_u24_le((0x1000000 - 1 - i).to_u32() & 0xFFFFFF)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn wav(tag: u16, channels: u16, rate: u32, bits: u16, pcm: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("RIFF")
+    b.push_u32_le(36 + pcm.len().to_u32())
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(16)
+    b.push_u16_le(tag)
+    b.push_u16_le(channels)
+    b.push_u32_le(rate)
+    b.push_u32_le(rate * channels.to_u32() * (bits / 8).to_u32())
+    b.push_u16_le(channels * (bits / 8))
+    b.push_u16_le(bits)
+    b.push_str("data")
+    b.push_u32_le(pcm.len().to_u32())
+    b.push_bytes(pcm)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn expected24(i: u64) -> (i32, i32) {
+    ((((i * 7).to_u32() & 0x7FFFFF) << 8).to_i32(), (((0x1000000 - 1 - i).to_u32() & 0xFFFFFF) << 8).to_i32())
+}
+
+test "the extension decides the codec, case-insensitively" {
+    assert Codec.of_path("/m/a.FLAC") == .Some(Codec.Flac)
+    assert Codec.of_path("/m/a.wav") == .Some(Codec.Wav)
+    assert Codec.of_path("/m/a.b.ogg") == .Some(Codec.Vorbis)
+    assert Codec.of_path("/m/a.mp3") == .None
+    assert Codec.of_path("/m/flac") == .None
+}
+
+test "24-bit WAV: exact samples, and exact seeking" {
+    let file = wav(1, 2, 96000, 24, ramp24(10_000))
+    let r = WavReader.open(file)?
+    assert r.info == Info { codec: .Wav, sample_rate: 96000, channels: 2, bits: 24, frames: 10_000 }
+    let out: Vec<i32> = []
+    let at: u64 = 0
+    loop {
+        let n = r.read(file, mut out)
+        if n == 0 { break }
+        assert out.len() == n * 2
+        let (l, rr) = expected24(at)
+        assert out[0] == l && out[1] == rr
+        at += n
+        continue
+    }
+    assert at == 10_000
+    r.seek(5_001)
+    let _ = r.read(file, mut out)
+    assert out[0] == expected24(5_001).0
+}
+
+test "WAV: unsigned 8-bit, 16-bit and floating point" {
+    let out: Vec<i32> = []
+    let f8 = wav(1, 1, 8000, 8, [0u8, 128, 255])
+    let r8 = WavReader.open(f8)?
+    let _ = r8.read(f8, mut out)
+    assert out[0] == std.i32.MIN && out[1] == 0 && out[2] == 127 << 24
+    let f16 = wav(1, 1, 44100, 16, [0xFFu8, 0xFF, 0x00, 0x80])
+    let r16 = WavReader.open(f16)?
+    let _ = r16.read(f16, mut out)
+    assert out[0] == -65536 && out[1] == std.i32.MIN
+    // 0.5, -1.0 and 2.0 (out of range: saturates)
+    let ff = wav(3, 1, 44100, 32, [0u8, 0, 0, 0x3F, 0, 0, 0x80, 0xBF, 0, 0, 0, 0x40])
+    let rf = WavReader.open(ff)?
+    let _ = rf.read(ff, mut out)
+    assert out[0] == 1 << 30 && out[1] == std.i32.MIN && out[2] == std.i32.MAX
+}
+
+test "WAV with `data` longer than the file plays as far as it goes" {
+    let file = wav(1, 2, 48000, 16, [0u8; 400])
+    file.truncate(44 + 200)
+    assert WavReader.open(file)?.info.frames == 50
+}
+
+test "streaming FLAC gives the same as decoding it whole, and seeks to the exact sample" {
+    let frames: u64 = 50_000
+    let file = flac.encode(flac.Format { sample_rate: 192000, channels: 2, bits_per_sample: 24 }, ramp24(frames))?
+    let r = FlacReader.open(file)?
+    assert r.info == Info { codec: .Flac, sample_rate: 192000, channels: 2, bits: 24, frames }
+    let out: Vec<i32> = []
+    let at: u64 = 0
+    let wrong: u64 = 0
+    loop {
+        let n = r.read(file, mut out)
+        if n == 0 { break }
+        for i in 0..n {
+            let (l, rr) = expected24(at + i)
+            if out[i * 2] != l || out[i * 2 + 1] != rr { wrong += 1 }
+        }
+        at += n
+        continue
+    }
+    assert at == frames && wrong == 0
+    for target in [0u64, 1, 4095, 4096, 31_337, 49_999] {
+        r.seek(file, target)
+        let n = r.read(file, mut out)
+        assert n > 0 && out[0] == expected24(target).0 && out[1] == expected24(target).1
+    }
+    r.seek(file, frames)
+    assert r.read(file, mut out) == 0
+}
+
+test "damaged FLAC: the bad frame is skipped and it carries on" {
+    let file = flac.encode(flac.Format { sample_rate: 44100, channels: 2, bits_per_sample: 24 }, ramp24(20_000))?
+    let r = FlacReader.open(file)?
+    let hit = r.first + (r.end - r.first) / 2
+    for i in hit..hit + 8 { file[i] = file[i] ^ 0x55 }
+    let out: Vec<i32> = []
+    let got: u64 = 0
+    loop {
+        let n = r.read(file, mut out)
+        if n == 0 { break }
+        got += n
+        continue
+    }
+    assert got == 20_000 - 4096
+}
+
+test "garbage isn't audio" {
+    let junk: Vec<u8> = Vec.filled<u8>(500, 0xFF)
+    assert (try WavReader.open(junk)).is_err()
+    assert (try FlacReader.open(junk)).is_err()
+}
+
+test "Ogg Vorbis: format, duration, content and seeking" {
+    provide { std.Unsafe } {
+        provide { VorbisFile } {
+            let r = VorbisReader.open("testdata/sine.ogg")?
+            defer r.close()
+            assert r.info.sample_rate == 48000 && r.info.channels == 2 && r.info.frames == 48000
+            let out: Vec<i32> = []
+            let total: u64 = 0
+            let peak: i32 = 0
+            loop {
+                let n = r.read(mut out)?
+                if n == 0 { break }
+                for x in out { if x > peak { peak = x } }
+                total += n
+                continue
+            }
+            assert total == 48000
+            // Half-scale sine.
+            assert peak > 1_000_000_000 && peak < 1_150_000_000
+            r.seek(47_000)?
+            let left: u64 = 0
+            loop {
+                let n = r.read(mut out)?
+                if n == 0 { break }
+                left += n
+                continue
+            }
+            assert left == 1000
+        }
+    }
+}

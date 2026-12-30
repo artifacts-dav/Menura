@@ -1,0 +1,70 @@
+/// Real-time priority for the thread that hands the sound to the server (PipeWire).
+///
+/// The `default` output creates a PipeWire thread inside this process that has a few
+/// milliseconds to deliver each block. PipeWire requests real-time priority for it, but
+/// depending on the xdg-desktop-portal version the request fails without it noticing, and then any
+/// program using the CPU causes clicks. Here we check, and if it's missing, ask rtkit.
+namespace menura.realtime
+
+/// Below the server's own (20), which is also the maximum rtkit grants.
+priv const PRIORITY: str = "15"
+priv const ATTEMPTS: u64 = 10
+
+/// Puts this process's PipeWire threads in real time. Returns whether they all are, or
+/// `.None` if there are none.
+pub fn ensure() -> Option<bool> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    // PipeWire makes its own request in the background, and until then rtkit rejects ours.
+    for i in 0..ATTEMPTS {
+        let threads = data_threads()
+        if threads.is_empty() { return .None }
+        let normal = threads.filter { t => !is_realtime(t) }
+        if normal.is_empty() { return .Some(true) }
+        if i > 0 { std.sys.Clock.sleep(std.time.millis(10)) }
+        for t in normal { request(t) }
+    }
+    .Some(data_threads().filter({ t => !is_realtime(t) }).is_empty())
+}
+
+/// Ids of the `pw-data-loop` or `data-loop.0` threads, depending on the PipeWire version.
+priv fn data_threads() -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list("/proc/self/task") ?? [] {
+        let name = std.sys.Fs.read_text("/proc/self/task/${e.name}/comm") ?? ""
+        if name.contains("data-loop") { out.push(e.name.clone()) }
+    }
+    out
+}
+
+priv fn is_realtime(thread: str) -> bool needs { std.sys.Fs } {
+    let policy = parse_policy(std.sys.Fs.read_text("/proc/self/task/$thread/stat") ?? "")
+    policy == .Some(1) || policy == .Some(2)
+}
+
+/// The scheduling policy in `/proc/…/stat`: 0 normal, 1 FIFO, 2 round-robin.
+priv fn parse_policy(stat: str) -> Option<u64> {
+    // The name is in parentheses and may contain spaces: count from the last closing one.
+    let parts = stat.split(")")
+    if parts.len() < 2 { return .None }
+    let fields = parts[parts.len() - 1].trim().split(" ")
+    // It's field 41, and after the parenthesis comes field 3.
+    let .Some(field) = fields.get_view(38) else { return .None }
+    (try std.num.parse_u64(field)).ok()
+}
+
+/// If there's no rtkit or it refuses, the thread stays as it was: `ensure` checks it afterwards.
+priv fn request(thread: str) needs { std.sys.Fs, std.sys.Process } {
+    let stat = std.sys.Fs.read_text("/proc/self/stat") ?? ""
+    let cmd = std.sys.command("busctl")
+    for a in [
+        "--system", "--timeout=1", "call", "org.freedesktop.RealtimeKit1", "/org/freedesktop/RealtimeKit1",
+        "org.freedesktop.RealtimeKit1", "MakeThreadRealtimeWithPID", "ttu", stat.split(" ")[0].clone(), thread.clone(), PRIORITY,
+    ] { std.sys.arg(mut cmd, a) }
+    let _ = try std.sys.Process.run_status(cmd)
+}
+
+test "reads the scheduling policy even if the name has spaces or parentheses" {
+    let rest = "S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 -16 0 5 0 100 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -1 3 15 2 0 0"
+    assert parse_policy("77 (pw-data-loop) $rest") == .Some(2)
+    assert parse_policy("77 (odd ) (x) $rest") == .Some(2)
+    assert parse_policy("77 (short) S 1") == .None && parse_policy("") == .None
+}

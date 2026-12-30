@@ -1,0 +1,132 @@
+namespace menura.view
+
+const ART: f32 = 152.0
+const PANEL_PAD: f32 = 16.0
+const LABEL_W: f32 = 108.0
+
+fn panel(a: menura.app.App, h: f32, mut v: ui.View<menura.app.Msg>) {
+    let st = v.style(ui.Style { bg: .Some(surface()), pad: ui.Insets.all(PANEL_PAD) })
+    v.scroll("panel", ui.Box { w: .Fixed { pt: PANEL_W }, h: .Fixed { pt: h }, gap: 14.0, style: st }) { mut v =>
+        if a.shown() is .Some(i) { track(a, a.tracks[i], mut v) } else { nothing(a, mut v) }
+        signal(a, mut v)
+    }
+}
+
+fn nothing(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
+    let t = type(mut v, 13.0, muted(), ui.FACE_REGULAR)
+    v.text("none", a.t(.NoTrack), t)
+}
+
+fn track(a: menura.app.App, t: menura.library.Track, mut v: ui.View<menura.app.Msg>) {
+    let title = type(mut v, 16.0, ink(), ui.FACE_SEMIBOLD)
+    let sub = type(mut v, 13.0, ink(), ui.FACE_REGULAR)
+    let dim = type(mut v, 12.0, muted(), ui.FACE_REGULAR)
+    v.row("track", ui.Box { gap: 14.0 }) { mut v =>
+        art(a, mut v)
+        let w = PANEL_W - PANEL_PAD * 2.0 - ART - 14.0
+        v.col("tags", ui.Box { w: .Fixed { pt: w }, gap: 4.0 }) { mut v =>
+            // The fixed width makes long texts wrap to the next line.
+            v.text_box("title", t.display_title(), .Fixed { pt: w }, .Hug, title)
+            if !t.artist.is_empty() { v.text_box("artist", t.artist, .Fixed { pt: w }, .Hug, sub) }
+            if !t.album.is_empty() { v.text_box("album", t.album, .Fixed { pt: w }, .Hug, sub) }
+            let where = position(a, t)
+            if !where.is_empty() { v.text_box("where", where, .Fixed { pt: w }, .Hug, dim) }
+            if !t.genre.is_empty() { v.text_box("genre", t.genre, .Fixed { pt: w }, .Hug, dim) }
+            if a.art_origin is .Some(o) {
+                let origin = a.t(match o {
+                    .Embedded => .CoverEmbedded
+                    .File { name } => .CoverFile { name: name.clone() }
+                })
+                v.text_box("origin", origin, .Fixed { pt: w }, .Hug, dim)
+            }
+        }
+    }
+}
+
+/// `1997 · Disc 2 · Track 3`, with whatever is available.
+fn position(a: menura.app.App, t: menura.library.Track) -> str {
+    let parts: Vec<str> = []
+    if !t.date.is_empty() { parts.push(t.date.clone()) }
+    if t.disc > 0 { parts.push(a.t(.Disc { n: t.disc })) }
+    if t.track > 0 { parts.push(a.t(.TrackNo { n: t.track })) }
+    std.text.join(parts, " · ")
+}
+
+fn art(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
+    let st = v.style(ui.Style { bg: .Some(raised()), radius: 6.0, clip_children: true })
+    v.col("art", ui.Box { w: .Fixed { pt: ART }, h: .Fixed { pt: ART }, align: .Center, justify: .Center, style: st }) { mut v =>
+        if a.art is .Some(img) {
+            let k = ART / std.num.max(std.num.max(img.w, img.h), 1.0)
+            v.image("img", ui.Size { w: img.w * k, h: img.h * k }, img.id)
+            v.describe_image(a.t(.Cover))
+        } else {
+            let t = type(mut v, 12.0, muted(), ui.FACE_REGULAR)
+            v.text("none", a.t(.NoCover), t)
+        }
+    }
+}
+
+/// What is known about the signal, from the file to the card.
+fn signal(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
+    let active = !(a.phase is .Stopped)
+    if a.shown() is .Some(i) {
+        let t = a.tracks[i]
+        let resolution = a.t(if t.bits == 0 { .Lossy } else if t.float { .FloatBits { n: t.bits } } else { .Bits { n: t.bits } })
+        section("file", a.t(.File), [
+            (a.t(.Format), t.codec.clone()),
+            (a.t(.SampleRate), "${a.khz(t.sample_rate)} kHz"),
+            (a.t(.Resolution), resolution),
+            (a.t(.Channels), a.t(.ChannelCount { n: t.channels })),
+            (a.t(.AvgBitrate), "${t.bitrate_kbps()} kb/s"),
+        ], mut v)
+    }
+    if active { section("driver", a.t(.AudioDriver), driver(a), mut v) }
+    if a.hardware is .Some(h) {
+        section("hw", a.t(.KernelCard), [
+            (a.t(.Output), h.label.clone()),
+            (a.t(.ActualRate), "${a.khz(h.sample_rate)} kHz"),
+            (a.t(.Format), h.format.clone()),
+            (a.t(.Channels), a.t(.ChannelCount { n: h.channels })),
+            (a.t(.PeriodBuffer), a.t(.Frames { period: h.period_frames, buffer: h.buffer_frames })),
+        ], mut v)
+    }
+}
+
+fn driver(a: menura.app.App) -> Vec<(str, str)> {
+    let d = a.device
+    let rows: Vec<(str, str)> = [("PCM", "${d.name} (${d.kind})")]
+    if !d.card_name.is_empty() { rows.push((a.t(.Card), d.card_name.clone())) }
+    if !d.driver.is_empty() { rows.push((a.t(.Module), d.driver.clone())) }
+    if !d.mixer.is_empty() { rows.push((a.t(.Codec), d.mixer.clone())) }
+    if !d.pcm_name.is_empty() { rows.push((a.t(.Device), d.pcm_name.clone())) }
+    rows.push((a.t(.SampleRate), "${a.khz(d.sample_rate)} kHz"))
+    rows.push((a.t(.Samples), if d.significant_bits > 0 && d.significant_bits != d.sample.bits() {
+        a.t(.UsefulBits { format: d.sample.name(), n: d.significant_bits })
+    } else { d.sample.name() }))
+    rows.push((a.t(.Channels), a.t(.ChannelCount { n: d.channels })))
+    rows.push((a.t(.PeriodBuffer), a.t(.Frames { period: d.period_frames, buffer: d.buffer_frames })))
+    let rate = std.num.max(d.sample_rate.to_u64(), 1)
+    rows.push((a.t(.Buffer), a.t(.BufferMs { total: d.buffer_frames * 1000 / rate, used: a.pending * 1000 / rate })))
+    if d.realtime is .Some(on) {
+        rows.push((a.t(.AudioThread), a.t(if on { .Realtime } else { .NormalPriority })))
+    }
+    // ALSA doesn't count the gaps the server leaves: we mustn't imply there are none.
+    rows.push((a.t(.Underruns), if d.kind == "IOPLUG" { a.t(.UnderrunsShared { n: a.underruns }) } else { "${a.underruns}" }))
+    rows
+}
+
+fn section(key: str, title: str, rows: Vec<(str, str)>, mut v: ui.View<menura.app.Msg>) {
+    let head = type(mut v, 11.0, muted(), ui.FACE_SEMIBOLD)
+    let name = type(mut v, 12.0, muted(), ui.FACE_REGULAR)
+    let value = type(mut v, 12.0, ink(), ui.FACE_REGULAR)
+    v.col(key, ui.Box { gap: 3.0 }) { mut v =>
+        v.text("title", title, head)
+        for i in 0..rows.len() {
+            v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
+                let w = PANEL_W - PANEL_PAD * 2.0 - LABEL_W - 8.0
+                v.text_box("k", rows[i].0, .Fixed { pt: LABEL_W }, .Hug, name)
+                v.text_box("v", rows[i].1, .Fixed { pt: w }, .Hug, value)
+            }
+        }
+    }
+}

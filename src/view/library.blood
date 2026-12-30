@@ -1,0 +1,201 @@
+namespace menura.view
+
+/// The rows visible with the list scrolled `top` points, in an area `h` points tall.
+fn visible(top: f32, h: f32, count: u64) -> ui.ListAt {
+    let row = menura.app.ROW_H
+    let first = std.num.min((top / row).to_u64(), count)
+    let end = std.num.min(first + (h / row).to_u64() + 2, count)
+    ui.ListAt { first, end, anchor: first, top: first.to_f32() * row - top, sticky: .None, count }
+}
+
+fn library(a: menura.app.App, w: f32, h: f32, mut v: ui.View<menura.app.Msg>) {
+    v.col("library", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h + SEARCH_H + HEAD_H } }) { mut v =>
+        if a.folders_open { folders(a, w, mut v) } else {
+            let cols = columns(w)
+            search(a, mut v)
+            list_head(a, cols, mut v)
+            if a.tracks.is_empty() { empty(a, mut v) }
+            else if a.matches.is_empty() { no_matches(a, mut v) }
+            else { rows(a, cols, w, h, mut v) }
+        }
+    }
+}
+
+fn search(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
+    let dim = type(mut v, 12.0, muted(), ui.FACE_REGULAR)
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(GAP, 0.0) })
+    v.row("search", ui.Box { h: .Fixed { pt: SEARCH_H }, gap: 10.0, align: .Center, style: pad }) { mut v =>
+        let st = v.style(ui.Style {
+            bg: .Some(surface()), border: .Some(line()), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(10.0, 6.0)
+            color: .Some(ink())
+        })
+        v.field("query", a.t(.SearchLabel), a.query, ui.FieldSpec { style: st }) { move s => .Search(s) }
+        // Escape clears the search box before anything else.
+        if !a.query.is_empty() { v.on_key(.Escape, ui.Mods {}, .Search("")) }
+        if a.query.is_empty() { v.text("hint", a.t(.Search), dim) }
+        else { button(mut v, "clear", a.t(.Clear), .Search("")) }
+    }
+}
+
+fn no_matches(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
+    let title = type(mut v, 16.0, ink(), ui.FACE_MEDIUM)
+    let hint = type(mut v, 13.0, muted(), ui.FACE_REGULAR)
+    v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+        v.text("t", a.t(.NoMatches { query: a.query.trim().clone() }), title)
+        v.text("h", a.t(.SearchFields), hint)
+        button(mut v, "clear", a.t(.ClearSearch), .Search(""))
+    }
+}
+
+/// Widths of title, artist and album; the other columns are fixed.
+@derive(Copy)
+struct Columns { title: f32, artist: f32, album: f32 }
+
+const NUMBER_W: f32 = 48.0
+const FORMAT_W: f32 = 132.0
+const TIME_W: f32 = 60.0
+const GAP: f32 = 12.0
+const BAR_W: f32 = 12.0
+
+fn columns(w: f32) -> Columns {
+    let free = std.num.max(w - BAR_W - NUMBER_W - FORMAT_W - TIME_W - GAP * 6.0, 90.0)
+    Columns { title: free * 0.40, artist: free * 0.28, album: free * 0.32 }
+}
+
+fn list_head(a: menura.app.App, c: Columns, mut v: ui.View<menura.app.Msg>) {
+    let st = v.style(ui.Style { bg: .Some(surface()), pad: ui.Insets.xy(GAP / 2.0, 0.0) })
+    let t = type(mut v, 11.0, muted(), ui.FACE_MEDIUM)
+    v.row("head", ui.Box { h: .Fixed { pt: HEAD_H }, gap: GAP, align: .Center, style: st }) { mut v =>
+        cell(mut v, "n", a.t(.Number), NUMBER_W, HEAD_H, t, .End)
+        cell(mut v, "title", a.t(.Title), c.title, HEAD_H, t)
+        cell(mut v, "artist", a.t(.Artist), c.artist, HEAD_H, t)
+        cell(mut v, "album", a.t(.Album), c.album, HEAD_H, t)
+        cell(mut v, "format", a.t(.Format), FORMAT_W, HEAD_H, t)
+        cell(mut v, "time", a.t(.Duration), TIME_W, HEAD_H, t, .End)
+    }
+}
+
+fn rows(a: menura.app.App, c: Columns, w: f32, h: f32, mut v: ui.View<menura.app.Msg>) {
+    let count = a.matches.len()
+    let top = std.num.clamp(a.top, 0.0, std.num.max(count.to_f32() * menura.app.ROW_H - h, 0.0))
+    let at = visible(top, h, count)
+    let normal = type(mut v, 13.0, ink(), ui.FACE_REGULAR)
+    let strong = type(mut v, 13.0, ink(), ui.FACE_SEMIBOLD)
+    let dim = type(mut v, 13.0, muted(), ui.FACE_REGULAR)
+    let now = a.queue.current()
+    v.row("rows", ui.Box { h: .Fixed { pt: h } }) { mut v =>
+        v.list("list", ui.Box { w: .Fixed { pt: w - BAR_W }, h: .Fixed { pt: h } }, at) { mut v =>
+            for p in at.first..at.end {
+                let i = a.matches[p]
+                let current = now == .Some(i)
+                let fill = if a.selected == .Some(i) { raised() } else if current { surface() } else { bg() }
+                let st = v.style(ui.Style { bg: .Some(fill), hover_bg: .Some(raised()), pad: ui.Insets.xy(GAP / 2.0, 0.0) })
+                v.row_ix(i, ui.Box { h: .Fixed { pt: menura.app.ROW_H }, gap: GAP, align: .Center, style: st }) { mut v =>
+                    row(a.tracks[i], current, a.phase, c, normal, strong, dim, mut v)
+                }
+                v.on_input_masked(ui.InputMask.of(.Down)) { move ev => match ev.kind {
+                    .Down { button, clicks } => if !(button is .Left) { .Pass }
+                        else if clicks >= 2 { .Send(.PlayTrack(i)) } else { .Send(.Select(i)) }
+                    _ => .Pass
+                } }
+            }
+        }
+        v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev => match ev.kind {
+            .Wheel { dy, .. } => .Send(.ScrollBy(dy))
+            _ => .Pass
+        } }
+        scrollbar(top, h, count.to_f32() * menura.app.ROW_H, mut v)
+    }
+}
+
+fn row(
+    t: menura.library.Track, current: bool, phase: menura.engine.Phase, c: Columns,
+    normal: ui.StyleId, strong: ui.StyleId, dim: ui.StyleId, mut v: ui.View<menura.app.Msg>,
+) {
+    let h = menura.app.ROW_H
+    let number = if current { if phase is .Playing { "▶" } else { "•" } } else if t.track > 0 { "${t.track}" } else { "" }
+    cell(mut v, "n", number, NUMBER_W, h, dim, .End)
+    cell(mut v, "title", t.display_title(), c.title, h, if current { strong } else { normal })
+    cell(mut v, "artist", t.artist, c.artist, h, dim)
+    cell(mut v, "album", t.album, c.album, h, dim)
+    cell(mut v, "format", t.format_label(), FORMAT_W, h, dim)
+    cell(mut v, "time", menura.library.clock(t.duration_ms), TIME_W, h, dim, .End)
+}
+
+fn scrollbar(top: f32, h: f32, total: f32, mut v: ui.View<menura.app.Msg>) {
+    v.stack("bar", ui.Box { w: .Fixed { pt: BAR_W }, h: .Fixed { pt: h } }) { mut v =>
+        if total > h {
+            let thumb = std.num.max(h * h / total, 28.0)
+            let y = (h - thumb) * top / (total - h)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(3.0, y, 6.0, thumb), fill: rgb(0x52525b), radius: 3.0 })
+        }
+    }
+    if total > h {
+        v.on_drag { ev => if ev.kind is .Cancel { .None } else { .Some(.ScrollTo(ev.ratio_y())) } }
+    }
+}
+
+fn empty(a: menura.app.App, mut v: ui.View<menura.app.Msg>) {
+    let title = type(mut v, 16.0, ink(), ui.FACE_MEDIUM)
+    let hint = type(mut v, 13.0, muted(), ui.FACE_REGULAR)
+    v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+        if a.scanning { v.text("t", a.t(.ReadingLibrary), title) } else {
+            v.text("t", a.t(.NoSongs), title)
+            v.text("h", a.t(.AddFolderHint), hint)
+            button(mut v, "add", a.t(.OpenSettings), .ShowFolders)
+        }
+    }
+}
+
+fn folders(a: menura.app.App, w: f32, mut v: ui.View<menura.app.Msg>) {
+    let title = type(mut v, 16.0, ink(), ui.FACE_SEMIBOLD)
+    let heading = type(mut v, 13.0, ink(), ui.FACE_SEMIBOLD)
+    let body = type(mut v, 13.0, ink(), ui.FACE_REGULAR)
+    let hint = type(mut v, 12.0, muted(), ui.FACE_REGULAR)
+    let pad = v.style(ui.Style { pad: ui.Insets.all(20.0) })
+    v.scroll("folders", ui.Box { h: .Fill, gap: 12.0, style: pad }) { mut v =>
+        v.row("title", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.text("t", a.t(.Settings), title)
+            button(mut v, "close", a.t(.BackToList), .ShowFolders)
+        }
+        language(a, heading, mut v)
+        v.text("folders", a.t(.MusicFolders), heading)
+        v.text("hint", a.t(.FoldersHint), hint)
+        for i in 0..a.settings.folders.len() {
+            let st = v.style(ui.Style { bg: .Some(surface()), radius: 6.0, pad: ui.Insets.xy(12.0, 0.0) })
+            v.row_at("folder", i, ui.Box { h: .Fixed { pt: 40.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween, style: st }) { mut v =>
+                cell(mut v, "path", a.settings.folders[i], std.num.max(w - 180.0, 60.0), 40.0, body)
+                button(mut v, "remove", a.t(.Remove), .RemoveFolder(i))
+            }
+        }
+        v.row("add", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let st = v.style(ui.Style {
+                bg: .Some(surface()), border: .Some(line()), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(10.0, 6.0)
+                color: .Some(ink())
+            })
+            v.field("path", a.t(.FolderPath), a.draft, ui.FieldSpec { style: st }) { move s => .Draft(s) }
+            v.on_key(.Enter, ui.Mods {}, .AddDraft)
+            button(mut v, "ok", a.t(.Add), .AddDraft)
+            button(mut v, "browse", a.t(.Browse), .Browse)
+        }
+    }
+}
+
+/// Automatic (the system one) and then each language with its own name, so everyone
+/// can find theirs even if the interface is in another one.
+fn language(a: menura.app.App, heading: ui.StyleId, mut v: ui.View<menura.app.Msg>) {
+    let labels: Vec<str> = [a.t(.LanguageAuto { name: a.system_lang.locale().name })]
+    let choice: u64 = 0
+    for i in 0..menura.i18n.LANGS.len() {
+        let l = menura.i18n.LANGS[i]
+        labels.push(l.locale().name.clone())
+        if l.locale().code == a.settings.language { choice = i + 1 }
+    }
+    v.col("language", ui.Box { gap: 8.0 }) { mut v =>
+        v.text("t", a.t(.Language), heading)
+        let w = 140.0 * labels.len().to_f32()
+        ui.kit.segments(mut v, "pick", labels, choice, w, .Dark) { i =>
+            .PickLanguage(if i == 0 { "" } else { menura.i18n.LANGS[i - 1].locale().code })
+        }
+    }
+}

@@ -1,0 +1,127 @@
+namespace menura.view
+
+const AXIS_W: f32 = 40.0
+const AXIS_H: f32 = 18.0
+const INFO_H: f32 = 30.0
+const SIDE: f32 = 14.0
+
+fn spectrum(a: menura.app.App, w: f32, mut v: ui.View<menura.app.Msg>) {
+    let st = v.style(ui.Style { bg: .Some(surface()), pad: ui.Insets.xy(SIDE, 0.0) })
+    let plot = ui.Size { w: std.num.max(w - SIDE * 2.0 - AXIS_W, 100.0), h: SPECTRUM_H - INFO_H - AXIS_H }
+    let rate = if a.source is .Some(s) { s.sample_rate } else { 48000 }
+    v.col("spectrum", ui.Box { h: .Fixed { pt: SPECTRUM_H }, style: st }) { mut v =>
+        readout(a, rate, mut v)
+        v.row("chart", ui.Box { h: .Fixed { pt: plot.h } }) { mut v =>
+            level_axis(plot.h, mut v)
+            v.canvas("plot", plot) { mut c, _ => paint(a, rate, plot, mut c) }
+            v.describe_image(a.t(.SpectrumLabel))
+            v.on_input_masked(ui.InputMask.of(.Move).with(.Leave)) { move ev => match ev.kind {
+                .Move => .Send(.Probe(.Some(std.num.clamp(ev.x / std.num.max(ev.rect.w, 1.0), 0.0, 1.0))))
+                .Leave => .Send(.Probe(.None))
+                _ => .Pass
+            } }
+        }
+        frequency_axis(rate, plot.w, mut v)
+    }
+}
+
+/// Playback rates on the left, and the spectrum reading on the right.
+fn readout(a: menura.app.App, rate: u32, mut v: ui.View<menura.app.Msg>) {
+    let strong = type(mut v, 14.0, ink(), ui.FACE_SEMIBOLD)
+    let dim = type(mut v, 12.0, muted(), ui.FACE_REGULAR)
+    v.row("info", ui.Box { h: .Fixed { pt: INFO_H }, align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.row("rate", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            if a.phase is .Stopped { v.text("off", a.t(.Spectrum), dim) } else {
+                let at = a.khz(a.device.sample_rate)
+                v.text("now", a.t(if a.phase is .Paused { .PausedAt { rate: at } } else { .PlayingAt { rate: at } }), strong)
+                v.text("path", rate_path(a, rate), dim)
+            }
+        }
+        v.text("read", reading(a, rate), dim)
+    }
+}
+
+fn rate_path(a: menura.app.App, rate: u32) -> str {
+    let file = a.khz(rate)
+    let output = a.khz(a.device.sample_rate)
+    if a.hardware is .Some(h) { a.t(.RatePathCard { file, output, card: a.khz(h.sample_rate) }) } else { a.t(.RatePath { file, output }) }
+}
+
+fn reading(a: menura.app.App, rate: u32) -> str {
+    if a.probe is .Some(x) {
+        let b = band_at(x)
+        let lo = menura.spectrum.band_hz(b, rate)
+        let hi = menura.spectrum.band_hz(b + 1, rate)
+        let l = a.lang()
+        return "${hertz(l, lo)} – ${hertz(l, hi)}: ${decibels(l, a.analyzer.levels[b].to_f64())}"
+    }
+    if a.phase is .Playing && a.analyzer.peak_hz > 0.0 {
+        return a.t(.Dominant { freq: hertz(a.lang(), a.analyzer.peak_hz), level: decibels(a.lang(), a.analyzer.peak_db.to_f64()) })
+    }
+    ""
+}
+
+fn band_at(x: f32) -> u64 { std.num.min((x * menura.spectrum.BANDS.to_f32()).to_u64(), menura.spectrum.BANDS - 1) }
+
+/// Height on the chart of a level in dBFS.
+fn level_y(db: f32, h: f32) -> f32 { h * std.num.clamp(db / menura.spectrum.FLOOR_DB, 0.0, 1.0) }
+
+const LEVELS: [i64; 4] = [0, -24, -48, -72]
+const MARKS: [u32; 10] = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]
+
+fn paint(a: menura.app.App, rate: u32, size: ui.Size, mut c: ui.canvas.Ctx) {
+    let grid = ui.canvas.StrokeStyle { width: 1.0, ink: raised() }
+    for db in LEVELS {
+        let y = std.num.max(level_y(db.to_f32(), size.h), 0.5)
+        c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(size.w, y), grid)
+    }
+    let step = size.w / menura.spectrum.BANDS.to_f32()
+    if a.probe is .Some(x) {
+        let at = (band_at(x).to_f32() + 0.5) * step
+        c.line(ui.canvas.Pt.new(at, 0.0), ui.canvas.Pt.new(at, size.h), ui.canvas.StrokeStyle { width: step, ink: raised() })
+    }
+    let fill = ui.canvas.StrokeStyle { width: std.num.max(step - 2.0, 1.0), ink: blue() }
+    let peak = ui.canvas.StrokeStyle { width: 1.5, ink: muted() }
+    for b in 0..menura.spectrum.BANDS {
+        let x = (b.to_f32() + 0.5) * step
+        let level = a.analyzer.levels[b]
+        if level > menura.spectrum.FLOOR_DB {
+            c.line(ui.canvas.Pt.new(x, size.h), ui.canvas.Pt.new(x, level_y(level, size.h)), fill)
+        }
+        let top = a.analyzer.peaks[b]
+        if top > menura.spectrum.FLOOR_DB + 0.5 {
+            let y = level_y(top, size.h)
+            let half = fill.width / 2.0
+            c.line(ui.canvas.Pt.new(x - half, y), ui.canvas.Pt.new(x + half, y), peak)
+        }
+    }
+}
+
+fn level_axis(h: f32, mut v: ui.View<menura.app.Msg>) {
+    let t = type(mut v, 10.0, muted(), ui.FACE_REGULAR)
+    v.col("levels", ui.Box { w: .Fixed { pt: AXIS_W }, h: .Fixed { pt: h } }) { mut v =>
+        for i in 0..LEVELS.len() {
+            // Each mark takes a quarter of the height, because the range is 96 dB.
+            v.row_ix(i, ui.Box { h: .Fixed { pt: h / 4.0 } }) { mut v => v.text("t", "${LEVELS[i]}", t) }
+        }
+    }
+}
+
+fn frequency_axis(rate: u32, w: f32, mut v: ui.View<menura.app.Msg>) {
+    let t = type(mut v, 10.0, muted(), ui.FACE_REGULAR)
+    v.row("hz", ui.Box { h: .Fixed { pt: AXIS_H }, align: .Center }) { mut v =>
+        v.spacer("pad", .Fixed { pt: AXIS_W }, .Fixed { pt: 1.0 })
+        let used: f32 = 0.0
+        for i in 0..MARKS.len() {
+            let x = menura.spectrum.position(MARKS[i].to_f64(), rate).to_f32() * w
+            let next = if i + 1 < MARKS.len() { menura.spectrum.position(MARKS[i + 1].to_f64(), rate).to_f32() * w } else { w }
+            // Each label extends up to the next one; the last one only if it fits inside the chart.
+            let room = std.num.min(next, w) - x
+            if x >= used && room > 0.0 {
+                let label = if MARKS[i] >= 1000 { "${MARKS[i] / 1000} kHz" } else { "${MARKS[i]} Hz" }
+                v.row_ix(i, ui.Box { w: .Fixed { pt: room }, h: .Hug }) { mut v => if room > 34.0 { v.text("t", label, t) } }
+                used = x
+            }
+        }
+    }
+}

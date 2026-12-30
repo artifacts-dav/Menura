@@ -1,0 +1,143 @@
+/// Real-time spectrum: FFT with a Hann window, split into logarithmic bands.
+namespace menura.spectrum
+
+/// Analyzer bands.
+pub const BANDS: u64 = 112
+/// Displayed range, in dBFS.
+pub const FLOOR_DB: f32 = -96.0
+pub const LOW_HZ: f64 = 20.0
+
+/// Speed at which the bars and their peak marks fall, in dB per second.
+priv const FALL_DB_S: f32 = 60.0
+priv const PEAK_FALL_DB_S: f32 = 14.0
+
+pub struct Analyzer {
+    /// Level of each band in dBFS: a full-scale sine reads 0.
+    pub levels: Vec<f32>
+    /// Recent peak of each band, in dBFS.
+    pub peaks: Vec<f32>
+    /// Dominant frequency in Hz; 0 if there's no signal.
+    pub peak_hz: f64 = 0.0
+    pub peak_db: f32 = FLOOR_DB
+    /// Samples per analysis. `input` must have this size.
+    pub size: u64 = 0
+    pub input: Vec<f32> = []
+    priv window: Vec<f32> = []
+    priv re: Vec<f32> = []
+    priv im: Vec<f32> = []
+}
+
+pub fn Analyzer.new() -> Analyzer {
+    Analyzer { levels: Vec.filled<f32>(BANDS, FLOOR_DB), peaks: Vec.filled<f32>(BANDS, FLOOR_DB) }
+}
+
+/// Samples needed for a similar resolution (~12 Hz) at any sample rate.
+pub fn size_for(rate: u32) -> u64 { if rate <= 48000 { 4096 } else if rate <= 96000 { 8192 } else { 16384 } }
+
+/// Prepares `input` for signals at `rate`.
+pub fn Analyzer.fit(mut a: Analyzer, rate: u32) {
+    let n = size_for(rate)
+    if a.size == n { return }
+    a.size = n
+    a.input = Vec.filled<f32>(n, 0.0)
+    a.re = Vec.filled<f32>(n, 0.0)
+    a.im = Vec.filled<f32>(n, 0.0)
+    a.window = audio.hann_window(n)
+}
+
+/// Lower edge of band `i` (with `i == BANDS`, the upper edge of the last one).
+pub fn band_hz(i: u64, rate: u32) -> f64 {
+    LOW_HZ * std.f64.pow(rate.to_f64() / 2.0 / LOW_HZ, i.to_f64() / BANDS.to_f64())
+}
+
+/// Horizontal position of `hz` on the logarithmic scale, from 0 to 1.
+pub fn position(hz: f64, rate: u32) -> f64 { std.f64.ln(hz / LOW_HZ) / std.f64.ln(rate.to_f64() / 2.0 / LOW_HZ) }
+
+/// Analyzes `input`. `dt` is the seconds since the previous analysis.
+pub fn Analyzer.analyze(mut a: Analyzer, rate: u32, dt: f32) {
+    let n = a.size
+    for i in 0..n {
+        a.re[i] = a.input[i] * a.window[i]
+        a.im[i] = 0.0
+    }
+    audio.fft_radix2_inplace(mut a.re, mut a.im, n)
+    // `re` now holds each bin's level in dBFS. The Hann window halves
+    // the amplitude, and a sine's energy is split between positive and negative frequencies.
+    let scale = 4.0 / n.to_f32()
+    let half = n / 2
+    let top: u64 = 0
+    for i in 0..half {
+        let mag = std.f32.sqrt(a.re[i] * a.re[i] + a.im[i] * a.im[i]) * scale
+        a.re[i] = if mag > 1.0e-7 { 20.0 * std.f32.log10(mag) } else { -140.0 }
+        if i > 0 && (top == 0 || a.re[i] > a.re[top]) { top = i }
+    }
+
+    let bin_hz = rate.to_f64() / n.to_f64()
+    a.peak_db = a.re[top]
+    a.peak_hz = if a.peak_db < -80.0 || top + 1 >= half { 0.0 } else {
+        // Parabolic interpolation between bins: much finer than `bin_hz`.
+        let (l, c, r) = (a.re[top - 1].to_f64(), a.re[top].to_f64(), a.re[top + 1].to_f64())
+        let den = l - 2.0 * c + r
+        let shift = if den == 0.0 { 0.0 } else { 0.5 * (l - r) / den }
+        (top.to_f64() + shift) * bin_hz
+    }
+
+    for b in 0..BANDS {
+        let lo = band_hz(b, rate) / bin_hz
+        let hi = band_hz(b + 1, rate) / bin_hz
+        let level: f32 = -140.0
+        let first = std.f64.floor(lo + 0.5).to_u64()
+        let last = std.f64.floor(hi + 0.5).to_u64()
+        if first >= last {
+            // In the bass a band is narrower than a bin: interpolate between the two neighbors.
+            let mid = (lo + hi) / 2.0
+            let k = std.num.min(std.f64.floor(mid).to_u64(), half - 2)
+            let t = (mid - k.to_f64()).to_f32()
+            level = a.re[k] * (1.0 - t) + a.re[k + 1] * t
+        } else {
+            for k in first..std.num.min(last, half) { if a.re[k] > level { level = a.re[k] } }
+        }
+        level = std.num.clamp(level, FLOOR_DB, 0.0)
+        a.levels[b] = std.num.max(level, a.levels[b] - FALL_DB_S * dt)
+        a.peaks[b] = std.num.max(a.levels[b], a.peaks[b] - PEAK_FALL_DB_S * dt)
+        a.levels[b] = std.num.max(a.levels[b], FLOOR_DB)
+        a.peaks[b] = std.num.max(a.peaks[b], FLOOR_DB)
+    }
+}
+
+priv fn tone(mut a: Analyzer, hz: f64, amp: f64, rate: u32) {
+    a.fit(rate)
+    for i in 0..a.size {
+        a.input[i] = (amp * std.f64.sin(6.283185307179586 * hz * i.to_f64() / rate.to_f64())).to_f32()
+    }
+}
+
+test "a sine shows its level and frequency, at any sample rate" {
+    for rate in [44100u32, 96000, 192000] {
+        for hz in [100.0f64, 1000.0, 12345.0] {
+            let a = Analyzer.new()
+            tone(mut a, hz, 0.5, rate)
+            a.analyze(rate, 0.03)
+            assert std.f64.abs(a.peak_hz - hz) < hz * 0.01 + 1.0
+            // -6 dBFS, with up to 1.5 dB of window loss between two bins.
+            assert a.peak_db > -7.6 && a.peak_db < -5.9
+            // The highest band is the one containing the tone.
+            let best: u64 = 0
+            for b in 0..BANDS { if a.levels[b] > a.levels[best] { best = b } }
+            assert band_hz(best, rate) <= hz * 1.13 && band_hz(best + 1, rate) >= hz * 0.88
+        }
+    }
+}
+
+test "silence has no dominant frequency and the bars fall gradually" {
+    let a = Analyzer.new()
+    tone(mut a, 1000.0, 1.0, 48000)
+    a.analyze(48000, 0.03)
+    let high = a.peak_db
+    tone(mut a, 1000.0, 0.0, 48000)
+    a.analyze(48000, 0.1)
+    assert high > -1.6 && a.peak_hz == 0.0
+    let left: f32 = FLOOR_DB
+    for x in a.levels { if x > left { left = x } }
+    assert left < -5.0 && left > -9.0
+}

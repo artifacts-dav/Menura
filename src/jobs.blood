@@ -1,0 +1,106 @@
+/// Work that must slow down neither the interface nor the sound. Two threads, each with its channel:
+///
+/// - `library`: scans folders and opens the system picker.
+/// - `helper`: loads covers and watches what the sound card is doing.
+///
+/// Results are left in `Results`, and the interface collects them on its next pass.
+namespace menura.jobs
+
+pub enum LibraryJob {
+    Scan { folders: Vec<str>, known: Vec<menura.library.Track> }
+    /// Asks for a folder with the desktop dialog, with that title.
+    Browse { title: str }
+}
+
+pub enum HelperJob { Cover { path: str } }
+
+pub struct Results {
+    pub scanning: bool = false
+    pub done: u64 = 0
+    pub total: u64 = 0
+    pub scan: Option<menura.library.Scan> = .None
+    /// Folder chosen in the dialog.
+    pub picked: Option<str> = .None
+    pub message: Option<menura.i18n.Text> = .None
+    /// Song of `cover`; `.None` inside means it has none.
+    pub cover_for: Option<str> = .None
+    pub cover: Option<menura.art.Cover> = .None
+    /// Card outputs that are playing.
+    pub hardware: Vec<menura.kernel.Hardware> = []
+    pub devices: Vec<menura.kernel.Device> = []
+}
+
+pub fn library(jobs: std.sync.Channel<LibraryJob>, results: std.sync.Mutex<Results>, file: str)
+    needs { menura.codec.VorbisFile, std.Unsafe, std.sys.Fs, std.sys.Process }
+{
+    while (try jobs.recv()).ok() is .Some(job) {
+        match move job {
+            .Scan { folders, known } => {
+                results.with { mut r => r.scanning = true }
+                let scan = menura.library.scan(folders, known) { done, total =>
+                    // Each file would block the interface without the progress being visible.
+                    if done % 16 == 0 || done == total {
+                        results.with { mut r =>
+                            r.done = done
+                            r.total = total
+                        }
+                    }
+                }
+                let saved = try menura.store.save_library(file, scan.tracks)
+                results.with { mut r =>
+                    r.scanning = false
+                    r.scan = .Some(scan.clone())
+                    if saved is .Err(e) { r.message = .Some(.CantSaveLibrary { why: "${e.kind}" }) }
+                }
+            }
+            .Browse { title } => match browse(title) {
+                .Ok(dir) => results.with { mut r => r.picked = dir.clone() }
+                .Err(_) => results.with { mut r => r.message = .Some(.NoZenity) }
+            }
+        }
+    }
+}
+
+/// The chosen folder, or `.None` if cancelled.
+priv fn browse(title: str) -> Result<Option<str>, std.sys.IoError> needs { std.sys.Process } {
+    let cmd = std.sys.command("zenity")
+    for a in ["--file-selection", "--directory", "--title=$title"] { std.sys.arg(mut cmd, a) }
+    match try std.sys.Process.run_status(cmd) {
+        .Ok(out) => {
+            // Only the trailing newline is extra: a folder may have spaces at either end.
+            let text = out.stdout.clone()
+            if text.ends_with("\n") { text = text[0..text.len() - 1].clone() }
+            .Ok(if text.is_empty() { .None } else { .Some(text) })
+        }
+        .Err(e) => .Err(e.clone())
+    }
+}
+
+priv const WATCH_EVERY_NS: u64 = 500_000_000
+
+pub fn helper(jobs: std.sync.Channel<HelperJob>, results: std.sync.Mutex<Results>) needs { std.sys.Fs } {
+    loop {
+        let got = jobs.recv_timeout(WATCH_EVERY_NS)
+        if got is .Err(.Closed) { break }
+        let job = got.ok()
+        if move job is .Some(j) {
+            match move j {
+                .Cover { path } => {
+                    let cover = menura.art.load(path)
+                    results.with { mut r =>
+                        r.cover_for = .Some(path.clone())
+                        r.cover = cover.clone()
+                    }
+                }
+            }
+        } else {
+            let hw = menura.kernel.running()
+            let devices = menura.kernel.devices()
+            results.with { mut r =>
+                r.hardware = hw.clone()
+                r.devices = devices.clone()
+            }
+        }
+        continue
+    }
+}

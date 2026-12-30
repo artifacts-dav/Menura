@@ -1,0 +1,59 @@
+namespace menura.engine
+
+/// Waits up to 5 s for the engine to satisfy `ready`.
+priv fn wait_for(status: std.sync.Mutex<Status>, ready: Status -> bool) -> bool needs { std.sys.Clock } {
+    for _ in 0..500u64 {
+        if status.with({ mut s => ready(s) }) { return true }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}
+
+/// Uses ALSA's `null` output, which accepts everything and makes no sound.
+test "the engine plays, pauses, seeks, changes volume, finishes and reports errors" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe } {
+        provide { menura.alsa.Alsa, menura.codec.VorbisFile } {
+            let commands = std.sync.Channel.new<Command>(16)
+            defer std.sync.Channel.release(move commands)
+            let status = std.sync.Mutex.new(Status.new())
+            defer { let _ = std.sync.Mutex.into_inner(move status) }
+            scope {
+                let task = fork { run(commands, status, "null") }
+
+                let _ = commands.send(.Load { path: "testdata/sine.ogg" })
+                assert wait_for(status) { s => s.finished == 1 }
+                assert status.with { mut s => s.written == 48000 && s.phase is .Stopped && s.errors == 0 }
+                assert status.with { mut s => s.device.sample_rate == 48000 && s.device.channels == 2 }
+                // The spectrum tap keeps the end of the song.
+                let tail = Vec.filled<f32>(4096, 0.0)
+                status.with { mut s => s.window(48000, mut tail) }
+                let top: f32 = 0.0
+                for x in tail { if x > top { top = x } }
+                assert top > 0.45 && top < 0.55
+
+                let _ = commands.send(.Gain(0.25))
+                let _ = commands.send(.Load { path: "/does/not/exist.flac" })
+                assert wait_for(status) { s => s.errors == 1 }
+                assert status.with { mut s => s.gain == 0.25 && s.phase is .Stopped && !s.error.is_empty() }
+
+                let _ = commands.send(.Load { path: "testdata/readme.txt" })
+                assert wait_for(status) { s => s.errors == 2 }
+
+                let _ = commands.send(.Quit)
+                std.tasks.Task.join_ok(move task)
+            }
+        }
+    }
+}
+
+test "the position is extrapolated without going past what was handed over" {
+    let s = Status.new()
+    s.source = .Some(menura.codec.Info { codec: .Flac, sample_rate: 48000, channels: 2, bits: 24, frames: 96000 })
+    s.heard = 1000
+    s.written = 5000
+    s.stamp_ns = 1_000_000_000
+    assert s.position(2_000_000_000) == 1000
+    s.phase = .Playing
+    assert s.position(1_010_000_000) == 1480
+    assert s.position(9_000_000_000) == 5000
+}

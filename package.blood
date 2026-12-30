@@ -1,0 +1,18 @@
+/// Menura: hi-fi music player for Linux.
+Package {
+    name: "menura"
+    version: "0.1.0"
+    entry: "menura.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+        Dep { name: "ui.tokens", source: .Blood },
+        Dep { name: "flac", source: .Blood },
+        Dep { name: "audio", source: .Blood },
+        Dep { name: "image", source: .Blood },
+    ]
+    ffi: Ffi {
+        symbols: ["snd_*", "ov_*"]
+        linux: Link { libs: ["asound", "vorbisfile"] }
+    }
+}

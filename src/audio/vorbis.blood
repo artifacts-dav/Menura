@@ -1,0 +1,93 @@
+/// Ogg Vorbis over libvorbisfile, the reference decoder.
+namespace menura.codec
+
+/// The libvorbisfile functions used. `vf` is an `OggVorbis_File` (944 bytes on x86-64).
+pub shareable extern service VorbisFile {
+    fn open(path: std.ffi.CStr, @ptr mut vf: [u64]) -> i32 = "ov_fopen"
+    fn info(@ptr vf: [u64], link: i32) -> std.ffi.Ptr<VorbisInfo> = "ov_info"
+    fn total(@ptr vf: [u64], link: i32) -> i64 = "ov_pcm_total"
+    fn read(@ptr mut vf: [u64], mut pcm: u64, samples: i32, mut section: i32) -> i64 = "ov_read_float"
+    fn seek(@ptr mut vf: [u64], frame: i64) -> i32 = "ov_pcm_seek"
+    fn clear(@ptr mut vf: [u64]) -> i32 = "ov_clear"
+}
+
+/// libvorbis's `vorbis_info`.
+@repr(C)
+@derive(Copy)
+pub struct VorbisInfo {
+    version: i32
+    channels: i32
+    rate: i64
+    bitrate_upper: i64
+    bitrate_nominal: i64
+    bitrate_lower: i64
+    bitrate_window: i64
+    setup: u64
+}
+
+pub struct VorbisReader {
+    pub info: Info
+    /// The `OggVorbis_File`. It lives on the heap, so its address doesn't change when the reader moves.
+    priv vf: Vec<u64>
+}
+
+priv const VF_WORDS: u64 = 128
+priv const VORBIS_BLOCK: i32 = 4096
+priv const OV_HOLE: i64 = -3
+
+pub fn VorbisReader.open(path: str) -> VorbisReader needs { VorbisFile, std.Unsafe } fails { Error } {
+    let vf = Vec.filled<u64>(VF_WORDS, 0)
+    let status = provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(path) catch { _ => fail Error { detail: "invalid path" } }
+        VorbisFile.open(c, mut vf)
+    }
+    if status != 0 { fail Error { detail: "not an Ogg Vorbis file (code $status)" } }
+    let vi = VorbisFile.info(vf, -1).read()
+    let total = VorbisFile.total(vf, -1)
+    if total < 0 || vi.channels < 1 || vi.channels > 8 {
+        let _ = VorbisFile.clear(mut vf)
+        fail Error { detail: "invalid Ogg Vorbis" }
+    }
+    VorbisReader {
+        info: Info {
+            codec: .Vorbis
+            sample_rate: vi.rate.to_u32()
+            channels: vi.channels.to_u32()
+            bits: 0
+            float: true
+            frames: total.to_u64()
+        }
+        vf: move vf
+    }
+}
+
+pub fn VorbisReader.read(mut r: VorbisReader, mut out: Vec<i32>) -> u64 needs { VorbisFile, std.Unsafe } fails { Error } {
+    out.clear()
+    let pcm: u64 = 0
+    let section: i32 = 0
+    let n = VorbisFile.read(mut r.vf, mut pcm, VORBIS_BLOCK, mut section)
+    // A gap in the data is skipped: the next read continues after it.
+    while n == OV_HOLE { n = VorbisFile.read(mut r.vf, mut pcm, VORBIS_BLOCK, mut section) }
+    if n < 0 { fail Error { detail: "error decoding Vorbis (code $n)" } }
+    let frames = n.to_u64()
+    let channels = r.info.channels.to_u64()
+    // `pcm` points to a table with a pointer to each channel's samples.
+    let table = std.ffi.Ptr.from_raw<u64>(pcm)
+    out.reserve(frames * channels)
+    for i in 0..frames {
+        for c in 0..channels {
+            let samples = std.ffi.Ptr.from_raw<f32>(table.read_at(c))
+            out.push(from_float(samples.read_at(i).to_f64()))
+        }
+    }
+    frames
+}
+
+pub fn VorbisReader.seek(mut r: VorbisReader, frame: u64) needs { VorbisFile } fails { Error } {
+    let status = VorbisFile.seek(mut r.vf, std.num.min(frame, r.info.frames).to_i64())
+    if status != 0 { fail Error { detail: "can't seek in this file (code $status)" } }
+}
+
+pub fn VorbisReader.close(mut r: VorbisReader) needs { VorbisFile } {
+    let _ = VorbisFile.clear(mut r.vf)
+}

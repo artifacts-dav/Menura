@@ -1,0 +1,85 @@
+/// What happens to the signal between the file and the card.
+namespace menura.chain
+
+@derive(Copy, Eq, Show)
+pub enum Quality {
+    /// The samples reach the card identical to those in the file.
+    Exact
+    /// Nothing is knowingly lost, but there's no guarantee they arrive identical.
+    Unsure
+    /// The samples change along the way.
+    Altered
+}
+
+/// Why the signal arrives the way it does. Data only: the view puts the text in the right language.
+@derive(Copy, Eq, Show)
+pub enum Reason {
+    DigitalVolume
+    FewBits { output: u32, file: u32 }
+    RateMismatch { output: u32, file: u32 }
+    Resampled { from: u32, to: u32 }
+    PlugConverts
+    SoundServer
+    Float
+    Lossy
+    BitPerfect
+}
+
+/// How the verdict is summed up in one word.
+@derive(Copy, Eq, Show)
+pub enum Label { BitPerfect, Direct, Shared, Altered }
+
+@derive(Copy, Eq, Show)
+pub struct Verdict { pub quality: Quality, pub reason: Reason }
+
+pub fn Verdict.label(j: Verdict) -> Label {
+    match j.reason {
+        .BitPerfect => .BitPerfect
+        .Float | .Lossy => .Direct
+        .PlugConverts | .SoundServer => .Shared
+        _ => .Altered
+    }
+}
+
+/// Judges the chain from what the driver and the kernel declare. When in doubt, it doesn't claim it's exact.
+pub fn judge(
+    src: menura.codec.Info,
+    dev: menura.alsa.DeviceInfo,
+    hw: Option<menura.kernel.Hardware>,
+    gain: f32,
+) -> Verdict {
+    if gain < 1.0 { return altered(.DigitalVolume) }
+    if !menura.engine.enough_bits(src, dev.sample) {
+        return altered(.FewBits { output: dev.sample.bits(), file: src.bits })
+    }
+    if dev.sample_rate != src.sample_rate {
+        return altered(.RateMismatch { output: dev.sample_rate, file: src.sample_rate })
+    }
+    if !dev.direct {
+        if hw is .Some(h) {
+            if h.sample_rate != src.sample_rate { return altered(.Resampled { from: src.sample_rate, to: h.sample_rate }) }
+        }
+        return Verdict { quality: .Unsure, reason: if dev.kind == "PLUG" { .PlugConverts } else { .SoundServer } }
+    }
+    if src.float { return Verdict { quality: .Unsure, reason: .Float } }
+    if src.bits == 0 { return Verdict { quality: .Exact, reason: .Lossy } }
+    Verdict { quality: .Exact, reason: .BitPerfect }
+}
+
+priv fn altered(reason: Reason) -> Verdict { Verdict { quality: .Altered, reason } }
+
+test "it's only bit-perfect if direct, at the same sample rate, with bits to spare and no volume" {
+    let src = menura.codec.Info { codec: .Flac, sample_rate: 96000, channels: 2, bits: 24, frames: 1 }
+    let dev = menura.alsa.DeviceInfo { kind: "HW", sample: .S32, sample_rate: 96000, direct: true }
+    assert judge(src, dev, .None, 1.0).label() is .BitPerfect
+    assert judge(src, dev, .None, 0.99).quality is .Altered
+    let short = menura.alsa.DeviceInfo { sample: .S16, ..dev.clone() }
+    assert judge(src, short, .None, 1.0).quality is .Altered
+    let shared = menura.alsa.DeviceInfo { kind: "IOPLUG", direct: false, ..dev.clone() }
+    assert judge(src, shared, .None, 1.0).quality is .Unsure
+    let hw = menura.kernel.Hardware { sample_rate: 48000 }
+    assert judge(src, shared, .Some(hw), 1.0).reason == .Resampled { from: 96000, to: 48000 }
+    assert judge(src, shared, .None, 1.0).label() is .Shared
+    // When direct, whatever another card does doesn't count.
+    assert judge(src, dev, .Some(menura.kernel.Hardware { sample_rate: 48000 }), 1.0).quality is .Exact
+}
