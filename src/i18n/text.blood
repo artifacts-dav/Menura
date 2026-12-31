@@ -234,6 +234,28 @@ pub enum Text {
     AboutSummary
     Website
     LicenseText
+
+    // Music server
+    CoverServer
+    Downloading
+    DownloadingPercent { percent: u64 }
+    WhyConverted
+    MusicServer
+    ServerHint
+    ServerPlain
+    ServerAddress
+    ServerUser
+    ServerPassword
+    Connect
+    Connecting
+    Disconnect
+    ServerBadAddress
+    ServerUnreachable
+    ServerUntrusted
+    ServerDenied
+    ServerMoved
+    ServerAnswer { detail: str }
+    CantSaveSong { why: str }
 }
 
 test "detects the system language from the POSIX variables" {
