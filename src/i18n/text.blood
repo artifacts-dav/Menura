@@ -100,6 +100,7 @@ pub enum Text {
     UnreadableMany { n: u64, name: str }
     CantSaveSettings { why: str }
     CantSaveLibrary { why: str }
+    CantForgetServer { why: str }
     NoZenity
     AddFolderTitle
 

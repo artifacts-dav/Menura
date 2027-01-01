@@ -402,11 +402,11 @@ pub fn App.update(
             a.connecting = true
             let _ = library.send(.Connect { url, user: a.server_user.trim().clone(), password: a.server_password.value.clone() })
         }
-        .Disconnect => {
+        .Disconnect => if a.server is .Some(s) {
+            let _ = library.send(.Forget { server: s.clone() })
             a.server = .None
             a.waiting = .None
             a.ready = .None
-            let _ = library.send(.Forget)
             a.rescan(library)
         }
         .DeviceMenu => a.device_menu = !a.device_menu

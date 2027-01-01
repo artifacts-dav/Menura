@@ -22,6 +22,7 @@ pub fn en(t: Text) -> str {
         .UnreadableMany { n, name } => "$n files couldn't be read, such as $name"
         .CantSaveSettings { why } => "Can't save settings: $why"
         .CantSaveLibrary { why } => "Can't save the library: $why"
+        .CantForgetServer { why } => "Can't disconnect from the server: $why"
         .NoZenity => "zenity not found: type the path by hand"
         .AddFolderTitle => "Add music folder"
 

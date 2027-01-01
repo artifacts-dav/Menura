@@ -15,8 +15,9 @@ pub enum LibraryJob {
     Scan { folders: Vec<str>, server: Option<menura.subsonic.Server>, known: Vec<menura.library.Track> }
     /// Checks a server and, if it accepts the credentials, saves it.
     Connect { url: str, user: str, password: str }
-    /// Deletes the saved server and what was downloaded from it.
-    Forget
+    /// Deletes the saved server and what was downloaded from it. If the credentials can't be
+    /// deleted, the server is given back so the interface keeps showing it.
+    Forget { server: menura.subsonic.Server }
     /// Asks for a folder with the desktop dialog, with that title.
     Browse { title: str }
     /// Opens an address with the system application.
@@ -141,8 +142,15 @@ pub fn library(jobs: std.sync.Channel<LibraryJob>, wants: std.sync.Mutex<Wants>,
                     if saved is .Err(e) { r.message = .Some(.CantSaveSettings { why: "${e.kind}" }) }
                 }
             }
-            .Forget => {
-                menura.store.forget_server(paths.server)
+            .Forget { server } => {
+                let forgot = try menura.store.forget_server(paths.server)
+                if forgot is .Err(e) {
+                    results.with { mut r =>
+                        r.connected = .Some(server.clone())
+                        r.message = .Some(.CantForgetServer { why: "${e.kind}" })
+                    }
+                    continue
+                }
                 menura.subsonic.trim(paths.songs, "", 0)
             }
             .Open { url } => {
