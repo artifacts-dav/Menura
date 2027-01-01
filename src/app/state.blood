@@ -124,8 +124,8 @@ pub struct App {
     /// The last downloaded song.
     priv ready: Option<menura.jobs.Ready> = .None
     /// What was last asked of the network: the song to play and the next one.
-    priv asked_play: str = ""
-    priv asked_next: str = ""
+    priv asked_play: Option<menura.subsonic.Fetch> = .None
+    priv asked_next: Option<menura.subsonic.Fetch> = .None
     pub scanning: bool = false
     pub done: u64 = 0
     pub total: u64 = 0
@@ -473,7 +473,7 @@ priv fn App.load(mut a: App, i: u64, engine: std.sync.Channel<menura.engine.Comm
     a.waiting = .None
     if !a.tracks[i].remote() {
         send(engine, .Load { path })
-    } else if a.ready_file(path) is .Some(file) {
+    } else if a.ready_file(i) is .Some(file) {
         send(engine, .Load { path: file })
     } else if a.server is .None {
         send(engine, .Stop)
@@ -486,9 +486,18 @@ priv fn App.load(mut a: App, i: u64, engine: std.sync.Channel<menura.engine.Comm
     }
 }
 
-priv fn App.ready_file(a: App, track: str) -> Option<str> {
+/// The downloaded file of song `i`, if it is this version of it from the current server.
+priv fn App.ready_file(a: App, i: u64) -> Option<str> {
     let .Some(r) = a.ready else { return .None }
-    if r.track == track { .Some(r.file.clone()) } else { .None }
+    let .Some(server) = a.server else { return .None }
+    let .Some(f) = menura.subsonic.Fetch.of(server, a.tracks[i]) else { return .None }
+    if f == r.fetch { .Some(r.file.clone()) } else { .None }
+}
+
+/// Whether a download is still of use: the song is there, it is the same version and it comes
+/// from the current server.
+priv fn App.current_fetch(a: App, f: menura.subsonic.Fetch) -> bool {
+    if a.fetch_of(f.track) is .Some(now) { now == f } else { false }
 }
 
 pub fn App.rescan(mut a: App, library: std.sync.Channel<menura.jobs.LibraryJob>) {
@@ -551,17 +560,15 @@ priv fn App.remote_cover(a: App) -> Option<menura.jobs.RemoteCover> {
 /// Asks for the song about to play or, if there is none, for the one that will follow, so that it
 /// starts without waiting.
 fn App.sync_downloads(mut a: App, wants: std.sync.Mutex<menura.jobs.Wants>, songs: std.sync.Channel<bool>) {
-    let play = a.waiting ?? ""
-    let next = ""
-    if play.is_empty() && a.server is .Some(_) && !(a.phase is .Stopped) && a.queue.peek() is .Some(i) {
-        let path = a.tracks[i].path.clone()
-        if a.tracks[i].remote() && a.ready_file(path) is .None { next = path }
+    let first: Option<menura.subsonic.Fetch> = if a.waiting is .Some(play) { a.fetch_of(play) } else { .None }
+    let second: Option<menura.subsonic.Fetch> = .None
+    if a.waiting is .None && !(a.phase is .Stopped) && a.queue.peek() is .Some(i) {
+        if a.server is .Some(server) && a.ready_file(i) is .None { second = menura.subsonic.Fetch.of(server, a.tracks[i]) }
     }
-    if a.asked_play == play && a.asked_next == next { return }
-    a.asked_play = play.clone()
-    a.asked_next = next.clone()
-    let first = a.fetch_of(play)
-    let second = a.fetch_of(next)
+    // Compared whole, so that another server or version of the same song is asked for again.
+    if a.asked_play == first && a.asked_next == second { return }
+    a.asked_play = first.clone()
+    a.asked_next = second.clone()
     wants.with { mut w =>
         w.play = first.clone()
         w.next = second.clone()
@@ -617,7 +624,7 @@ fn App.sync_results(
     let picked: Option<str> = .None
     let connected: Option<menura.subsonic.Server> = .None
     let ready: Option<menura.jobs.Ready> = .None
-    let failed: Option<(str, menura.subsonic.Problem)> = .None
+    let failed: Option<(menura.subsonic.Fetch, menura.subsonic.Problem)> = .None
     results.with { mut r =>
         a.received = r.received
         connected = std.mem.take(mut r.connected)
@@ -652,15 +659,16 @@ fn App.sync_results(
         a.server_password = ui.TextField {}
         a.rescan(library)
     }
-    if ready is .Some(r) {
+    // A download from another server, or of an older version of the song, is of no use.
+    if ready is .Some(r) && a.current_fetch(r.fetch) {
         a.ready = .Some(r.clone())
-        if a.waiting == .Some(r.track) {
+        if a.waiting == .Some(r.fetch.track) {
             a.waiting = .None
             send(engine, .Load { path: r.file.clone() })
         }
     }
     // If it was only being prepared, it's tried again when its turn comes.
-    if failed is .Some(f) && a.waiting == .Some(f.0) {
+    if failed is .Some(f) && a.current_fetch(f.0) && a.waiting == .Some(f.0.track) {
         a.waiting = .None
         a.message = .Some(problem_text(f.1))
     }
