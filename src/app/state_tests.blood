@@ -392,10 +392,18 @@ test "connecting keeps the server and forgets the password; a refusal keeps the 
         let s = menura.subsonic.Server.new("https://music.example.com", "", "sesame", "s")
         results.with { mut r => r.connected = .Some(s.clone()) }
         a.sync_results(results, engine, library)
-        assert a.server == .Some(s) && a.server_password.value.is_empty()
+        assert a.server == .Some(s.clone()) && a.server_password.value.is_empty()
         assert library.try_recv().ok() is .Some(.Scan { server: .Some(_), .. })
         a.update(.Disconnect, engine, library)
-        assert a.server is .None && library.try_recv().ok() is .Some(.Forget)
+        assert a.server is .None && library.try_recv().ok() is .Some(.Forget { .. })
+        assert library.try_recv().ok() is .Some(.Scan { server: .None, .. })
+        // If the credentials couldn't be deleted, the server comes back with the reason.
+        results.with { mut r =>
+            r.connected = .Some(s.clone())
+            r.message = .Some(.CantForgetServer { why: "Denied" })
+        }
+        a.sync_results(results, engine, library)
+        assert a.server == .Some(s) && a.message == .Some(menura.i18n.Text.CantForgetServer { why: "Denied" })
     }
 }
 

@@ -120,7 +120,9 @@ test "the credentials are saved for their owner only" {
         assert menura.store.load_server(path) == .Some(sample())
         assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o600
         assert !std.sys.Fs.read_text(path)?.contains("sesame")
-        menura.store.forget_server(path)
+        menura.store.forget_server(path)?
         assert menura.store.load_server(path) is .None
+        // Forgetting a server that is already gone isn't an error.
+        menura.store.forget_server(path)?
     }
 }
