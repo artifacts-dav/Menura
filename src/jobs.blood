@@ -40,11 +40,12 @@ pub struct Wants {
     pub closing: bool = false
 }
 
-/// Whether the download of `track` is still the one to be doing.
-pub fn Wants.still(w: Wants, track: str) -> bool {
+/// Whether the download of `f` is still the one to be doing. Same song from another server, or
+/// another version of it, is another download.
+pub fn Wants.still(w: Wants, f: menura.subsonic.Fetch) -> bool {
     if w.closing { return false }
-    if w.play is .Some(f) { return f.track == track }
-    if w.next is .Some(f) { f.track == track } else { false }
+    if w.play is .Some(p) { return p == f }
+    if w.next is .Some(n) { n == f } else { false }
 }
 
 /// The song to download now.
@@ -52,15 +53,15 @@ pub fn Wants.turn(w: Wants) -> Option<menura.subsonic.Fetch> {
     if w.closing { .None } else if w.play is .Some(f) { .Some(f.clone()) } else { w.next.clone() }
 }
 
-/// Crosses off a song, whether it arrived or failed.
-pub fn Wants.settle(mut w: Wants, track: str) {
-    if w.play is .Some(f) { if f.track == track { w.play = .None } }
-    if w.next is .Some(f) { if f.track == track { w.next = .None } }
+/// Crosses off a download, whether it arrived or failed.
+pub fn Wants.settle(mut w: Wants, f: menura.subsonic.Fetch) {
+    if w.play is .Some(p) { if p == f { w.play = .None } }
+    if w.next is .Some(n) { if n == f { w.next = .None } }
 }
 
-/// A server's song, now in a file.
+/// A server's song, now in a file. `fetch` says which server and version of the song it is.
 @derive(Eq)
-pub struct Ready { pub track: str, pub file: str }
+pub struct Ready { pub fetch: menura.subsonic.Fetch, pub file: str }
 
 pub struct Results {
     pub scanning: bool = false
@@ -78,8 +79,8 @@ pub struct Results {
     /// The server hasn't answered or doesn't accept the credentials.
     pub refused: Option<menura.subsonic.Problem> = .None
     pub ready: Option<Ready> = .None
-    /// Song that couldn't be downloaded, and why.
-    pub failed: Option<(str, menura.subsonic.Problem)> = .None
+    /// Download that failed, and why.
+    pub failed: Option<(menura.subsonic.Fetch, menura.subsonic.Problem)> = .None
     /// Bytes of the current download.
     pub received: u64 = 0
     /// Card outputs that are playing.
@@ -219,15 +220,15 @@ pub fn downloads(wake: std.sync.Channel<bool>, wants: std.sync.Mutex<Wants>, res
             results.with { mut r => r.received = 0 }
             let got = try menura.subsonic.fetch(dir, f) { received =>
                 results.with { mut r => r.received = received }
-                wants.with { mut w => w.still(f.track) }
+                wants.with { mut w => w.still(f) }
             }
             // Abandoned: something else is wanted now.
-            if got is .Err(.Cancelled) && !wants.with({ mut w => w.still(f.track) }) { continue }
-            wants.with { mut w => w.settle(f.track) }
+            if got is .Err(.Cancelled) && !wants.with({ mut w => w.still(f) }) { continue }
+            wants.with { mut w => w.settle(f) }
             results.with { mut r =>
                 match got {
-                    .Ok(file) => r.ready = .Some(Ready { track: f.track.clone(), file: file.clone() })
-                    .Err(p) => r.failed = .Some((f.track.clone(), p.clone()))
+                    .Ok(file) => r.ready = .Some(Ready { fetch: f.clone(), file: file.clone() })
+                    .Err(p) => r.failed = .Some((f.clone(), p.clone()))
                 }
             }
             if got is .Ok(file) { menura.subsonic.trim(dir, file, menura.subsonic.CACHE_LIMIT) }
@@ -261,14 +262,24 @@ priv fn wanted(id: str) -> menura.subsonic.Fetch {
 
 test "only the latest song asked for is downloaded, and the one to play goes first" {
     let w = Wants { next: .Some(wanted("a")) }
-    assert w.still("a") && w.turn() == .Some(wanted("a"))
+    assert w.still(wanted("a")) && w.turn() == .Some(wanted("a"))
     // Asking for the very song that was being prepared doesn't interrupt it.
     w.play = .Some(wanted("a"))
-    assert w.still("a")
+    assert w.still(wanted("a"))
     w.play = .Some(wanted("b"))
-    assert !w.still("a") && w.turn() == .Some(wanted("b"))
-    w.settle("b")
+    assert !w.still(wanted("a")) && w.turn() == .Some(wanted("b"))
+    w.settle(wanted("b"))
     assert w.turn() == .Some(wanted("a"))
     w.closing = true
-    assert !w.still("a") && w.turn() is .None
+    assert !w.still(wanted("a")) && w.turn() is .None
+}
+
+test "the same song from another server is another download" {
+    let other = wanted("a")
+    other.server = menura.subsonic.Server.new("http://other", "u", "p", "s")
+    let w = Wants { play: .Some(other.clone()) }
+    assert !w.still(wanted("a"))
+    // An outdated download that ends doesn't cross off the one wanted now.
+    w.settle(wanted("a"))
+    assert w.turn() == .Some(other)
 }
