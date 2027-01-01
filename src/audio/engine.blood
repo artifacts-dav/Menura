@@ -209,8 +209,15 @@ priv fn play(mut rig: Rig, path: str, commands: std.sync.Channel<Command>, statu
     let playing = true
     loop {
         // When paused it waits for the next command; when playing, it only checks whether there is one.
-        let got: Option<Command> = if playing { commands.try_recv().ok() } else { (try commands.recv()).ok() }
-        if !playing && got is .None { return .Quit }
+        let got: Option<Command> = .None
+        if playing {
+            let next = commands.try_recv()
+            if next is .Err(.Closed) { return .Quit }
+            got = (move next).ok()
+        } else {
+            got = (try commands.recv()).ok()
+            if got is .None { return .Quit }
+        }
         if move got is .Some(cmd) {
             let target: Option<u64> = .None
             match move cmd {
@@ -234,7 +241,11 @@ priv fn play(mut rig: Rig, path: str, commands: std.sync.Channel<Command>, statu
                     target = .Some(heard(rig, at))
                 }
                 .Play => playing = true
-                .Seek(ms) => target = .Some(std.num.min(ms * info.sample_rate.to_u64() / 1000, info.frames))
+                .Seek(ms) => {
+                    let frame = ms * info.sample_rate.to_u64() / 1000
+                    // A FLAC written on the fly may not know its length.
+                    target = .Some(if info.frames == 0 { frame } else { std.num.min(frame, info.frames) })
+                }
                 .Gain(g) => set_gain(mut rig, g, status)
                 .Device(name) => {
                     target = .Some(heard(rig, at))
